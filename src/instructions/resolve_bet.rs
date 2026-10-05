@@ -1,0 +1,131 @@
+use borsh::{BorshDeserialize, BorshSerialize};
+use casino_core::chain::*;
+use casino_core::magicblock::{create_ephemeral_account, EPHEMERAL_VAULT_ID, MEMBER_READ};
+use casino_core::permission;
+use casino_core::{pda, receipt, CoreError};
+use roulette_engine::MAX_BETS;
+
+use crate::constants::PRIVATE_CASINO;
+use crate::instructions::request_bet::PlaceBet;
+use crate::state::analytics::Analytics;
+use crate::state::spin::{self, Bet, Spin, SpinStatus, NO_NUMBER};
+use crate::state::Config;
+use crate::utils::layout;
+
+/// Turns a settled stake into a spin waiting for its ball. The seed comes later via
+/// `RequestReveal`, so a failed VRF request cannot unwind a bet that is already paid for.
+/// Accounts: [receipt, vault_authority (signer), config, house, spin, ephemeral_vault,
+///            magic_program, analytics, spin_permission, permission_program]
+#[derive(BorshDeserialize, BorshSerialize)]
+pub struct ResolveBet {
+    pub human:     Pubkey,
+    pub table_id:  u64,
+    /// The session key that consented to the receipt. The vault checked it against the user's
+    /// session store before settling, which is the only authorisation this program could not do
+    /// itself.
+    pub consenter: Pubkey,
+    pub bets:      Vec<PlaceBet>,
+}
+
+impl ResolveBet {
+    #[inline(always)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn process<'a>(
+        &self,
+        _receipt_account: &AccountInfo,
+        vault_authority: &AccountInfo,
+        config_account: &AccountInfo,
+        house: &AccountInfo,
+        spin_account: &AccountInfo,
+        ephemeral_vault: &AccountInfo,
+        magic_program: &AccountInfo,
+        analytics_account: &AccountInfo,
+        spin_permission: &AccountInfo,
+        permission_program: &AccountInfo,
+    ) -> ProgramResult {
+        let program_id = &crate::ID;
+
+        if *ephemeral_vault.address() != EPHEMERAL_VAULT_ID {
+            return Err(CoreError::InvalidPDA.into());
+        }
+        pda::validate(program_id, config_account, &[b"config"])?;
+        let house_bump = pda::validate(program_id, house, &[b"house"])?;
+
+        receipt::require_callback(vault_authority)?;
+
+        let spin_bump = pda::validate(program_id, spin_account, &[b"spin", self.human.as_ref()])?;
+
+        // The spin is reused: the previous bet on it must be paid out first. A second stake
+        // settling while one is live fails here — and having failed, the vault's post-CPI
+        // assertion unwinds the whole settle, so the player is not charged for it.
+        let (generation, number, seed) = if spin_account.data_len() == 0 {
+            (1, NO_NUMBER, [0; 32])
+        } else {
+            if !spin_account.owned_by(program_id) {
+                return Err(ProgramError::IllegalOwner);
+            }
+            let previous = *Spin::load(spin_account)?;
+            if previous.user != self.human.to_bytes() || previous.discriminator != spin::DISCRIMINATOR {
+                return Err(CoreError::Unauthorized.into());
+            }
+            if previous.status != SpinStatus::Collected as u64 {
+                return Err(CoreError::AlreadyInitialized.into());
+            }
+            (previous.generation.checked_add(1).ok_or(ProgramError::ArithmeticOverflow)?, previous.number, previous.seed)
+        };
+
+        let terms = *Config::item(config_account, self.table_id)?;
+        let stake = layout::check(&terms, &self.bets)?;
+
+        if spin_account.data_len() == 0 {
+            create_ephemeral_account(
+                house, spin_account, ephemeral_vault, magic_program,
+                Spin::WITH_TERMS as u32,
+                &[&[b"house", &[house_bump]], &[b"spin", self.human.as_ref(), &[spin_bump]]],
+            )?;
+        }
+
+        {
+            let s = Spin::load_mut(spin_account)?;
+            s.discriminator = spin::DISCRIMINATOR;
+            s.version = spin::VERSION;
+            s.user = self.human.to_bytes();
+            s.consenter = self.consenter.to_bytes();
+            s.table_id = self.table_id;
+            s.status = SpinStatus::Bought as u64;
+            s.generation = generation;
+            s.stake = stake;
+            // The last result stays readable until this bet's ball lands over it.
+            s.number = number;
+            s.seed = seed;
+            s.count = self.bets.len() as u8;
+            s.bets = [Bet { amount: 0, kind: 0, a: 0, b: 0, _pad: [0; 5] }; MAX_BETS];
+            for (slot, bet) in s.bets.iter_mut().zip(&self.bets) {
+                *slot = Bet { amount: bet.amount, kind: bet.kind, a: bet.a, b: bet.b, _pad: [0; 5] };
+            }
+        }
+        Spin::write_terms(spin_account, &terms)?;
+
+        permission::upgrade_ephemeral(
+            program_id, permission_program, spin_account, &[b"spin", self.human.as_ref(), &[spin_bump]],
+            spin_permission, house, &[b"house", &[house_bump]], ephemeral_vault, magic_program,
+            spin_members(&self.human), MEMBER_READ,
+        )?;
+
+        // This callback only fires on a settled stake, so the count is settled money.
+        pda::validate(program_id, analytics_account, &[b"analytics"])?;
+        let a = Analytics::load_mut(analytics_account)?;
+        a.lamports_in = a.lamports_in.saturating_add(stake);
+        if let Some(slot) = a.spins_placed.get_mut(self.table_id as usize) {
+            casino_core::analytics::count(slot);
+        }
+
+        Ok(())
+    }
+}
+
+/// Who may read a spin on the rollup: the vault, called back over it, the player, and the casino
+/// floor that plays on the player's behalf.
+pub fn spin_members(human: &Pubkey) -> Vec<Pubkey> {
+    permission::ephemeral_members(&[*human, PRIVATE_CASINO])
+}

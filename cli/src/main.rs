@@ -1,0 +1,429 @@
+//! `roulette-ops`: Roulette, operated. Every instruction of the game is built by the client
+//! Solarium generates from the program's `#[program]` block, and every account is read by casting
+//! its bytes into the program's own state types. What every game's tooling shares is `casino-ops`.
+//!
+//! ```text
+//! roulette-ops setup           initialize, open + float the house ledger, delegate
+//! roulette-ops publish         write scripts/tables.json onto the shelf
+//! roulette-ops verify          read every table back: must match the sheet exactly
+//! roulette-ops play [table]    one real spin end to end on devnet
+//! roulette-ops status | shelf | analytics | spin [player]
+//! ```
+//!
+//! Devnet unless `--mainnet`; the TEE unless `--public`; the admin key is `--keypair`,
+//! `$CASINO_ADMIN_KEYPAIR` or the Solana CLI's.
+
+mod play;
+
+use std::path::{Path, PathBuf};
+
+use anyhow::{bail, Context, Result};
+use casino_core::ids::PERMISSION_PROGRAM;
+use casino_core::permission;
+use casino_ops::magicblock::{EPHEMERAL_VAULT, MAGIC_PROGRAM};
+use casino_ops::ops::Setup;
+use casino_ops::vault::SYSTEM_PROGRAM;
+use casino_ops::{keys, lamports, short, sol, AdminCommand, Chain, Game, Instruction, Net, Ops, Pubkey, Signer};
+use clap::{Parser, Subcommand};
+use roulette::instructions::close_spin::CloseSpin;
+use roulette::instructions::initialize::Initialize;
+use roulette::instructions::set_table::SetTable;
+use roulette::state::analytics::{self as analytics_state, Analytics};
+use roulette::state::config::{TableConfig, SHOWN_IN_ARCADE, SHOWN_IN_CASINO};
+use roulette::state::spin::{self, Spin, NO_NUMBER};
+use serde::Deserialize;
+
+mod generated {
+    solarium_client::generate_client!("roulette");
+}
+
+pub use generated::Roulette;
+
+casino_ops::admin_instructions!(Roulette, grow_config);
+
+impl Game for Roulette {
+    type Program = roulette::Roulette;
+    const NAME: &'static str = "roulette";
+    /// The house pays inside the rollup — each spin's rent and its VRF request — and the analytics
+    /// are written by the settle callbacks there.
+    const ON_ROLLUP: &'static [&'static [u8]] = &[b"house", b"analytics"];
+    const SHELF_ITEM: Option<usize> = Some(size_of::<TableConfig>());
+    const LOCAL_BUILD: Option<&'static str> = Some(concat!(env!("CARGO_MANIFEST_DIR"), "/../target/deploy/roulette.so"));
+}
+
+fn pda(seeds: &[&[u8]]) -> Pubkey {
+    Pubkey::find_program_address(seeds, &roulette::ID).0
+}
+pub fn config() -> Pubkey {
+    pda(&[b"config"])
+}
+pub fn house() -> Pubkey {
+    pda(&[b"house"])
+}
+pub fn analytics() -> Pubkey {
+    pda(&[b"analytics"])
+}
+pub fn identity() -> Pubkey {
+    pda(&[b"identity"])
+}
+pub fn spin_of(user: &Pubkey) -> Pubkey {
+    pda(&[b"spin", user.as_ref()])
+}
+
+/// One table as the sheet writes it.
+#[derive(Deserialize, Debug, Clone)]
+#[serde(rename_all = "camelCase")]
+struct Table {
+    name: String,
+    mint: String,
+    step: u64,
+    min_bet: u64,
+    max_bet: u64,
+    max_payout: u64,
+    #[serde(default)]
+    shown_in: Vec<String>,
+}
+
+#[derive(Deserialize, Debug)]
+struct Sheet {
+    tables: Vec<Table>,
+}
+
+impl Table {
+    fn set_table(&self, index: u8) -> Result<SetTable> {
+        let mint: Pubkey = self.mint.parse().map_err(|e| anyhow::anyhow!("{}: the mint {} is not a key: {e:?}", self.name, self.mint))?;
+        let mut shown_in = 0;
+        for place in &self.shown_in {
+            shown_in |= match place.as_str() {
+                "arcade" => SHOWN_IN_ARCADE,
+                "casino" => SHOWN_IN_CASINO,
+                other => bail!("{}: shown in an unknown front end, {other}", self.name),
+            };
+        }
+        Ok(SetTable {
+            index,
+            step: self.step,
+            min_bet: self.min_bet,
+            max_bet: self.max_bet,
+            max_payout: self.max_payout,
+            // The System Program's key in the sheet is the all-zero mint: native SOL.
+            mint: mint.to_bytes(),
+            shown_in,
+        })
+    }
+
+    /// The bytes the program writes for this table — the program's own builder, checked by the
+    /// program's own rules first.
+    fn built(&self, index: u8) -> Result<TableConfig> {
+        let set = self.set_table(index)?;
+        set.validate().map_err(|e| anyhow::anyhow!("{}: the program would refuse it ({e:?})", self.name))?;
+        Ok(set.build_for_test())
+    }
+}
+
+fn sheet_path() -> &'static str {
+    concat!(env!("CARGO_MANIFEST_DIR"), "/../scripts/tables.json")
+}
+
+fn load(path: &Path) -> Result<Vec<Table>> {
+    let text = std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+    Ok(serde_json::from_str::<Sheet>(&text).with_context(|| format!("{} is not a table sheet", path.display()))?.tables)
+}
+
+/// Every field of a table on chain that differs from the one wanted.
+fn differences(chain: &TableConfig, want: &TableConfig) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut check = |name: &str, got: String, wanted: String| {
+        if got != wanted {
+            out.push(format!("{name}: chain {got}, sheet {wanted}"));
+        }
+    };
+    check("chip", sol(chain.step), sol(want.step));
+    check("minimum", sol(chain.min_bet), sol(want.min_bet));
+    check("maximum", sol(chain.max_bet), sol(want.max_bet));
+    check("max payout", sol(chain.max_payout), sol(want.max_payout));
+    check("shown in", chain.shown_in.to_string(), want.shown_in.to_string());
+    check("mint", short(Pubkey::new_from_array(chain.mint)), short(Pubkey::new_from_array(want.mint)));
+    if out.is_empty() && bytemuck::bytes_of(chain) != bytemuck::bytes_of(want) {
+        out.push("bytes differ outside the named fields".into());
+    }
+    out
+}
+
+#[derive(Parser)]
+#[command(name = "roulette-ops", about = "Operates Roulette through its generated client")]
+struct Cli {
+    #[command(flatten)]
+    net: Net,
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Stands the program up: initialize, open and float the house ledger, fund the house PDA,
+    /// delegate the house, the analytics and the house ledger. Idempotent.
+    Setup {
+        /// SOL of payout float on the house ledger. The sheet's largest `maxPayout` is what one
+        /// unlucky spin can cost.
+        #[arg(long, default_value_t = 2.0)]
+        float: f64,
+        /// SOL on the house PDA, its payer inside the rollup: spin rent and a VRF request per spin.
+        #[arg(long, default_value_t = 0.1)]
+        house_fund: f64,
+        #[arg(long, default_value_t = 8)]
+        slots: u16,
+    },
+    /// Publishes the shelf from the table sheet, one table per transaction. A table already on
+    /// chain byte for byte is left alone.
+    Publish {
+        #[arg(long)]
+        sheet: Option<PathBuf>,
+        #[arg(long)]
+        force: bool,
+    },
+    /// Reads every table off the chain and compares it, byte for byte, with the sheet.
+    Verify {
+        #[arg(long)]
+        sheet: Option<PathBuf>,
+    },
+    /// The shelf as published.
+    Shelf,
+    /// The lifetime counters, live off the rollup (the admins may read them there).
+    Analytics,
+    /// A player's spin on the rollup; the admin's by default. Private: only that player — or the
+    /// admin playing as them — can read it there.
+    Spin { player: Option<String> },
+    /// Admin: drops a stranded spin and returns its rent to the house. Rollup.
+    CloseSpin { player: String },
+    /// Plays one real spin end to end at the shelf's table at this index: a small layout across
+    /// red, a dozen and a straight-up, the ball, and the collect.
+    Play {
+        #[arg(default_value_t = 0)]
+        table: u64,
+        /// Bring the ledger home and withdraw it to the wallet afterwards.
+        #[arg(long)]
+        close: bool,
+        /// Play as this keypair rather than the admin.
+        #[arg(long)]
+        wallet: Option<PathBuf>,
+    },
+    #[command(flatten)]
+    Admin(AdminCommand),
+}
+
+fn key(text: &str) -> Result<Pubkey> {
+    text.parse().map_err(|e| anyhow::anyhow!("{text} is not a key: {e:?}"))
+}
+
+fn built(result: solarium_client::result::Result<Instruction>) -> Result<Instruction> {
+    result.map_err(|e| anyhow::anyhow!("{e}"))
+}
+
+/// The shelf's published count and every slot it has room for.
+async fn shelf(chain: &Chain) -> Result<(u64, Vec<TableConfig>)> {
+    let account = chain.account(&config()).await?.context("no config on chain — run `setup`")?;
+    let (header, items) = casino_ops::shelf::<TableConfig>(&account.data).context("the config is not a shelf")?;
+    Ok((header.count, items))
+}
+
+/// Every table the shelf publishes, read off basenet (the config is never delegated).
+pub async fn tables_on_chain(chain: &Chain) -> Result<Vec<TableConfig>> {
+    let (count, items) = shelf(chain).await?;
+    Ok(items.into_iter().take(count as usize).collect())
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    let cli = Cli::parse();
+    let chain = Chain::new(&cli.net)?;
+    let admin = chain.admin.pubkey();
+    match cli.command {
+        Command::Setup { float, house_fund, slots } => {
+            let initialize = built(generated::Roulette::initialize_instruction(
+                admin, config(), house(), analytics(), permission::address(&analytics()), PERMISSION_PROGRAM, SYSTEM_PROGRAM,
+                // A fresh shelf: tables come from `publish`.
+                Initialize { table_count: 0 },
+            ))?;
+            let plan = Setup { initialize, slots: vec![slots], public: vec![], house_fund: lamports(house_fund), float: lamports(float) };
+            Ops::<Roulette>::new(&chain).setup(plan).await
+        }
+        Command::Publish { sheet, force } => {
+            let tables = load(&sheet.unwrap_or_else(|| sheet_path().into()))?;
+            let (_, slots) = shelf(&chain).await?;
+            if tables.len() > slots.len() {
+                bail!("the shelf has room for {} tables and the sheet has {}: `grow-shelf {}` first", slots.len(), tables.len(), tables.len() - slots.len());
+            }
+            for (index, table) in tables.iter().enumerate() {
+                let want = table.built(index as u8)?;
+                if !force && bytemuck::bytes_of(&slots[index]) == bytemuck::bytes_of(&want) {
+                    println!("  ⏭  {index} {:<10} already published", table.name);
+                    continue;
+                }
+                let ix = built(generated::Roulette::set_table_instruction(admin, config(), table.set_table(index as u8)?))?;
+                let signature = chain.base.send(&[ix], &[&chain.admin]).await?;
+                println!(
+                    "  ✅ {index} {:<10} chip {} SOL, {}–{} SOL a spot, pays at most {} SOL  {}",
+                    table.name, sol(table.step), sol(table.min_bet), sol(table.max_bet), sol(table.max_payout), short(signature)
+                );
+            }
+            println!("shelf: {} tables published", shelf(&chain).await?.0);
+            Ok(())
+        }
+        Command::Verify { sheet } => {
+            let tables = load(&sheet.unwrap_or_else(|| sheet_path().into()))?;
+            let (count, slots) = shelf(&chain).await?;
+            let mut bad = 0;
+            for index in 0..tables.len().max(count as usize) {
+                match tables.get(index) {
+                    None => {
+                        bad += 1;
+                        println!("  ❌ table {index} is on chain but not in the sheet");
+                    }
+                    Some(table) if index as u64 >= count => {
+                        bad += 1;
+                        println!("  ❌ {} is in the sheet but not published", table.name);
+                    }
+                    Some(table) => {
+                        let out = differences(&slots[index], &table.built(index as u8)?);
+                        println!("table {index} — {}{}", table.name, if out.is_empty() { "" } else { "  DIFFERS" });
+                        for line in &out {
+                            println!("  ❌ {line}");
+                        }
+                        bad += out.len();
+                    }
+                }
+            }
+            if bad > 0 {
+                bail!("{bad} mismatch(es) — republish with `roulette-ops publish`");
+            }
+            println!("\n✅ the chain matches the sheet exactly");
+            Ok(())
+        }
+        Command::Shelf => {
+            let (count, slots) = shelf(&chain).await?;
+            for (index, t) in slots.iter().take(count as usize).enumerate() {
+                println!(
+                    "{index}  chip {} SOL  {}–{} SOL a spot  pays at most {} SOL",
+                    sol(t.step), sol(t.min_bet), sol(t.max_bet), sol(t.max_payout)
+                );
+            }
+            println!("({count} published, room for {})", slots.len());
+            Ok(())
+        }
+        Command::Analytics => {
+            let live = chain.live(&analytics(), &chain.admin).await?;
+            let a = live
+                .account
+                .and_then(|a| casino_ops::decode::<Analytics>(&a.data))
+                .filter(|a| a.discriminator == analytics_state::DISCRIMINATOR)
+                .context("no analytics — run `setup`")?;
+            println!("analytics {}  —  {}{}\n", analytics(), chain.describe(&live.place), if live.stale { " (basenet's copy)" } else { "" });
+            println!("  taken in    {} SOL", sol(a.lamports_in));
+            let per = |counts: &[u64]| {
+                let lines: Vec<String> = counts.iter().enumerate().filter(|(_, n)| **n > 0).map(|(i, n)| format!("#{i}×{n}")).collect();
+                if lines.is_empty() { "none".to_string() } else { lines.join("  ") }
+            };
+            println!("  spins       {}", per(&a.spins_placed));
+            println!("  collected   {}", per(&a.spins_collected));
+            for row in a.payouts.iter().filter(|row| row.amount > 0) {
+                let name = if row.mint == [0; 32] { "SOL".to_string() } else { short(Pubkey::new_from_array(row.mint)) };
+                println!("  paid out    {name} {}", if row.mint == [0; 32] { sol(row.amount) } else { row.amount.to_string() });
+            }
+            Ok(())
+        }
+        Command::Spin { player } => {
+            let user = player.map(|p| key(&p)).transpose()?.unwrap_or(admin);
+            let rollup = chain.rollup().await?;
+            let Some(account) = rollup.account(&spin_of(&user)).await? else {
+                println!("no spin for {user} (or not one this key may read)");
+                return Ok(());
+            };
+            let s = casino_ops::decode::<Spin>(&account.data).filter(|s| s.discriminator == spin::DISCRIMINATOR).context("not a spin")?;
+            let status = ["bought", "requested", "rolled", "collected"].get(s.status as usize).copied().unwrap_or("?");
+            let number = if s.number == NO_NUMBER { "–".to_string() } else { s.number.to_string() };
+            println!("spin {}  of {}", spin_of(&user), Pubkey::new_from_array(s.user));
+            println!("  table {}  status {status}  bet {}  stake {} SOL  {} bets  ball {number}", s.table_id, s.generation, sol(s.stake), s.count);
+            Ok(())
+        }
+        Command::CloseSpin { player } => {
+            let user = key(&player)?;
+            let rollup = chain.rollup().await?;
+            if rollup.account(&spin_of(&user)).await?.is_none() {
+                println!("⏭  no spin for {user}");
+                return Ok(());
+            }
+            let ix = built(generated::Roulette::close_spin_instruction(admin, house(), spin_of(&user), EPHEMERAL_VAULT, MAGIC_PROGRAM, CloseSpin { user }))?;
+            rollup.send(&[ix], &[&chain.admin]).await?;
+            println!("✅ the spin of {user} is closed, its rent back with the house");
+            Ok(())
+        }
+        Command::Play { table, close, wallet } => {
+            let wallet = match wallet {
+                Some(path) => keys::read(&path)?,
+                None => chain.admin.insecure_clone(),
+            };
+            play::play(&chain, &wallet, table, close).await
+        }
+        Command::Admin(command) => command.run::<Roulette>(&chain).await,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use casino_ops::admin as shared;
+    use casino_ops::Treasury;
+
+    fn number(ix: &Instruction) -> u64 {
+        u64::from_le_bytes(ix.data[..8].try_into().unwrap())
+    }
+
+    #[test]
+    fn the_shared_instructions_carry_roulette_s_numbers() {
+        let admin = Pubkey::new_from_array([1; 32]);
+        let house = Treasury::house::<Roulette>();
+        let validator = casino_ops::TEE_VALIDATOR;
+        assert_eq!(number(&shared::delegate::<Roulette>(&admin, b"house", &validator).unwrap()), 2);
+        assert_eq!(number(&shared::request_undelegation::<Roulette>(&admin, &house.address).unwrap()), 4);
+        assert_eq!(number(&shared::grow_config::<Roulette>(&admin, 1).unwrap()), 6);
+        assert_eq!(number(&shared::open_ledger::<Roulette>(&admin, &house, 8).unwrap()), 8);
+        assert_eq!(number(&shared::delegate_treasury::<Roulette>(&admin, &house, &validator).unwrap()), 9);
+        assert_eq!(number(&shared::undelegate_treasury::<Roulette>(&admin, &house).unwrap()), 10);
+        assert_eq!(number(&shared::close_ledger::<Roulette>(&admin, &house, &[]).unwrap()), 11);
+        assert_eq!(number(&shared::authorize_treasury::<Roulette>(&admin, &house).unwrap()), 12);
+        assert_eq!(number(&shared::set_privacy::<Roulette>(&admin, &house, true).unwrap()), 13);
+        assert_eq!(number(&shared::withdraw_house::<Roulette>(&admin, &Pubkey::default(), 1).unwrap()), 14);
+    }
+
+    /// The sheet is one the program takes, and goes on the wire as its borsh.
+    #[test]
+    fn the_sheet_publishes() {
+        let tables = load(Path::new(sheet_path())).unwrap();
+        assert!(!tables.is_empty());
+        for (index, t) in tables.iter().enumerate() {
+            let built = t.built(index as u8).unwrap();
+            assert_eq!(built.mint, [0; 32]);
+            assert_eq!(built.shown_in, SHOWN_IN_CASINO);
+            let ix = generated::Roulette::set_table_instruction(Pubkey::new_from_array([1; 32]), config(), t.set_table(index as u8).unwrap()).unwrap();
+            let mut want = 5u64.to_le_bytes().to_vec();
+            want.push(index as u8);
+            for n in [t.step, t.min_bet, t.max_bet, t.max_payout] {
+                want.extend_from_slice(&n.to_le_bytes());
+            }
+            want.extend_from_slice(&[0; 32]);
+            want.extend_from_slice(&SHOWN_IN_CASINO.to_le_bytes());
+            assert_eq!(ix.data, want);
+            assert_eq!(ix.accounts.len(), 2);
+        }
+    }
+
+    /// The layout `play` bets is one every table on the sheet takes.
+    #[test]
+    fn the_play_layout_fits_every_table() {
+        for (index, t) in load(Path::new(sheet_path())).unwrap().iter().enumerate() {
+            let terms = t.built(index as u8).unwrap();
+            assert!(roulette::utils::layout::check(&terms, &play::layout(&terms)).is_ok(), "{}", t.name);
+        }
+    }
+}

@@ -1,0 +1,24 @@
+[package]
+name = "roulette-engine"
+version = "0.1.0"
+description = "Single-zero roulette: the pockets, what each bet covers, the pocket a seed lands on, and what a layout returns."
+edition = "2021"
+
+[features]
+default = ["std"]
+std = []
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+# `rng` only — no Pinocchio, no runtime. The program links the same crate with its `program`
+# feature on; both halves draw from one stream.
+casino-core = { git = "ssh://git@github.com/on-chain-studio/casino-core.git", default-features = false }
+
+[profile.release]
+opt-level = "z"
+lto = true
+panic = "abort"
+codegen-units = 1
+strip = true
