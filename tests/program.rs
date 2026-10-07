@@ -226,7 +226,7 @@ fn an_admin_publishes_a_table_and_a_stranger_cannot() {
     let config = pda(&[b"config"]);
     let set = |admin: Pubkey| instruction(5, table(), vec![AccountMeta::new_readonly(admin, true), AccountMeta::new(config, false)]);
 
-    let admin = key(casino_core::ids::DEV_KEY.to_bytes());
+    let admin = key(casino_core::ids::OPS_KEY.to_bytes());
     let result = mollusk().process_instruction(&set(admin), &[(admin, wallet()), (config, shelf(&[]))]);
     assert_eq!(result.raw_result, Ok(()));
     let (_, after) = result.resulting_accounts.iter().find(|(k, _)| *k == config).unwrap();
@@ -235,9 +235,11 @@ fn an_admin_publishes_a_table_and_a_stranger_cannot() {
     let published = *bytemuck::from_bytes::<TableConfig>(&after.data[Config::HEADER..Config::HEADER + Config::ITEM]);
     assert_eq!(published, table().build_for_test());
 
-    let stranger = Pubkey::new_unique();
-    let result = mollusk().process_instruction(&set(stranger), &[(stranger, wallet()), (config, shelf(&[]))]);
-    assert_eq!(result.raw_result, Err(InstructionError::MissingRequiredSignature));
+    // The dev key is a hot wallet: it reads the books but signs nothing here.
+    for stranger in [Pubkey::new_unique(), key(casino_core::ids::DEV_KEY.to_bytes())] {
+        let result = mollusk().process_instruction(&set(stranger), &[(stranger, wallet()), (config, shelf(&[]))]);
+        assert_eq!(result.raw_result, Err(InstructionError::MissingRequiredSignature));
+    }
 }
 
 // ── what a bet is refused for, before any money moves ──────────────────────────────────────

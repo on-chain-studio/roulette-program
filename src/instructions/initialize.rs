@@ -5,7 +5,7 @@ use casino_core::permission;
 use casino_core::pda;
 use casino_core::CoreError;
 
-use crate::constants::ADMINS;
+use crate::constants::{ANALYTICS_READERS, PRIVATE_CASINO};
 use casino_core::Casino;
 
 use crate::constants::TREASURIES;
@@ -104,8 +104,8 @@ impl Initialize {
             a.version = analytics::VERSION;
         }
 
-        // The TEE permission: counters are the house's books, so only the admins may read the
-        // live copy. Both programs are members because the rollup admits an instruction that
+        // The TEE permission: counters are the house's books, so only the analytics readers and
+        // the casino floor may read the live copy. Both programs are members because the rollup admits an instruction that
         // touches a permissioned account only when the *invoked program* is a member — and the
         // settle that writes these counters is a vault instruction, exactly the reason every
         // ledger's permission names the vault and the game alike. Created once and never
@@ -117,7 +117,7 @@ impl Initialize {
             permission,
             initializer,
             system_program,
-            permission::members(program_id, &ADMINS),
+            permission::members(program_id, &[ANALYTICS_READERS.as_slice(), &[PRIVATE_CASINO]].concat()),
         )?;
 
         // Grow a short shelf up to the starting size, never shrink — it may hold live tables.
