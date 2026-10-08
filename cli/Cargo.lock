@@ -754,6 +754,7 @@ dependencies = [
 [[package]]
 name = "casino-core"
 version = "0.1.0"
+source = "git+ssh://git@github.com/on-chain-studio/casino-core.git#c71eff8b33802efdc47d8daadf4b9cb7981c03a7"
 dependencies = [
  "borsh",
  "bytemuck",
@@ -766,6 +767,7 @@ dependencies = [
 [[package]]
 name = "casino-ops"
 version = "0.1.0"
+source = "git+ssh://git@github.com/on-chain-studio/casino-ops.git#745acee69c7035504411025be2b381eb2da2ddd5"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -788,6 +790,7 @@ dependencies = [
 [[package]]
 name = "casino-web"
 version = "0.1.0"
+source = "git+ssh://git@github.com/on-chain-studio/casino-web.git#5235496bf889c0734801294e77fcd4028260b398"
 dependencies = [
  "base64 0.22.1",
  "bs58",
@@ -3303,6 +3306,7 @@ dependencies = [
  "borsh",
  "bytemuck",
  "casino-core",
+ "ephemeral-rollups-pinocchio",
  "pinocchio",
  "roulette-engine",
  "solarium",
@@ -7468,43 +7472,3 @@ dependencies = [
  "cc",
  "pkg-config",
 ]
-
-[[patch.unused]]
-name = "scratch-cards"
-version = "0.1.0"
-
-[[patch.unused]]
-name = "scratch-engine"
-version = "0.1.0"
-
-[[patch.unused]]
-name = "page"
-version = "0.1.0"
-
-[[patch.unused]]
-name = "bingo-engine"
-version = "0.1.0"
-
-[[patch.unused]]
-name = "video-bingo"
-version = "0.1.0"
-
-[[patch.unused]]
-name = "slots"
-version = "0.1.0"
-
-[[patch.unused]]
-name = "slots-engine"
-version = "0.1.0"
-
-[[patch.unused]]
-name = "blackjack"
-version = "0.1.0"
-
-[[patch.unused]]
-name = "blackjack-engine"
-version = "0.1.0"
-
-[[patch.unused]]
-name = "casino-floor"
-version = "0.1.0"

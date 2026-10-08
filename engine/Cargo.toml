@@ -18,6 +18,7 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 # `rng` only — no Pinocchio, no runtime. The program links the same crate with its `program`
 # feature on; both halves draw from one stream.
+# Pinned by Cargo.lock, as the program's is (see its manifest for why not here).
 casino-core = { git = "ssh://git@github.com/on-chain-studio/casino-core.git", default-features = false }
 
 [profile.release]

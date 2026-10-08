@@ -19,6 +19,8 @@ path = "src/main.rs"
 roulette = { path = "..", features = ["no-entrypoint"] }
 roulette-engine = { path = "../engine" }
 solarium-client = { git = "https://github.com/sensorial-systems/solarium", rev = "85f77a6ac12ea26a65b5e950a0f463e898399939" }
+# Pinned by Cargo.lock, with casino-ops and casino-web: a rev here would be a second casino-core
+# beside the one casino-ops links.
 casino-core = { git = "ssh://git@github.com/on-chain-studio/casino-core.git" }
 casino-ops = { git = "ssh://git@github.com/on-chain-studio/casino-ops.git" }
 

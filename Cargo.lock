@@ -609,6 +609,7 @@ dependencies = [
 [[package]]
 name = "casino-core"
 version = "0.1.0"
+source = "git+ssh://git@github.com/on-chain-studio/casino-core.git#c71eff8b33802efdc47d8daadf4b9cb7981c03a7"
 dependencies = [
  "borsh",
  "bytemuck",
@@ -2235,11 +2236,13 @@ dependencies = [
  "borsh",
  "bytemuck",
  "casino-core",
+ "ephemeral-rollups-pinocchio",
  "mollusk-svm",
  "pinocchio",
  "roulette-engine",
  "solana-account",
  "solana-instruction 3.5.1",
+ "solana-program-runtime",
  "solana-pubkey",
  "solarium",
  "solarium-program",
@@ -4168,51 +4171,3 @@ name = "zmij"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
-
-[[patch.unused]]
-name = "slots"
-version = "0.1.0"
-
-[[patch.unused]]
-name = "slots-engine"
-version = "0.1.0"
-
-[[patch.unused]]
-name = "casino-floor"
-version = "0.1.0"
-
-[[patch.unused]]
-name = "blackjack"
-version = "0.1.0"
-
-[[patch.unused]]
-name = "blackjack-engine"
-version = "0.1.0"
-
-[[patch.unused]]
-name = "casino-web"
-version = "0.1.0"
-
-[[patch.unused]]
-name = "casino-ops"
-version = "0.1.0"
-
-[[patch.unused]]
-name = "page"
-version = "0.1.0"
-
-[[patch.unused]]
-name = "bingo-engine"
-version = "0.1.0"
-
-[[patch.unused]]
-name = "video-bingo"
-version = "0.1.0"
-
-[[patch.unused]]
-name = "scratch-cards"
-version = "0.1.0"
-
-[[patch.unused]]
-name = "scratch-engine"
-version = "0.1.0"
