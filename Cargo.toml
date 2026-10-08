@@ -52,3 +52,6 @@ roulette-engine = { path = "engine" }
 solana-account = "4"
 solana-instruction = "3"
 solana-pubkey = "4.4"
+# Stand-ins for the MagicBlock programs and the vault in the callback tests, as builtins — the
+# same runtime mollusk-svm runs on.
+solana-program-runtime = { version = "4.3", features = ["agave-unstable-api"] }
