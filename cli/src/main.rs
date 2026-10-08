@@ -4,6 +4,7 @@
 //!
 //! ```text
 //! roulette-ops setup           initialize, open + float the house ledger, delegate
+//! roulette-ops initialize      re-run initialize alone (grows an analytics account left short)
 //! roulette-ops publish         write scripts/tables.json onto the shelf
 //! roulette-ops verify          read every table back: must match the sheet exactly
 //! roulette-ops play [table]    one real spin end to end on devnet
@@ -177,6 +178,11 @@ enum Command {
         #[arg(long, default_value_t = 8)]
         slots: u16,
     },
+    /// Admin: re-runs initialize on basenet, whatever `setup` finds. Idempotent — the shelf is
+    /// never shrunk — and how an analytics account from before the per-mint stakes is grown to
+    /// hold them, once it is home (`undelegate-pda analytics` first, `delegate-pda analytics`
+    /// after).
+    Initialize,
     /// Publishes the shelf from the table sheet, one table per transaction. A table already on
     /// chain byte for byte is left alone.
     Publish {
@@ -257,6 +263,16 @@ async fn main() -> Result<()> {
             ))?;
             let plan = Setup { initialize, slots: vec![slots], public: vec![], house_fund: lamports(house_fund), float: lamports(float) };
             Ops::<Roulette>::new(&chain).setup(plan).await
+        }
+        Command::Initialize => {
+            let ix = built(generated::Roulette::initialize_instruction(
+                admin, config(), house(), analytics(), permission::address(&analytics()), PERMISSION_PROGRAM, SYSTEM_PROGRAM,
+                Initialize { table_count: 0 },
+            ))?;
+            let signature = chain.base.send(&[ix], &[&chain.admin]).await?;
+            let size = chain.base.account(&analytics()).await?.map_or(0, |a| a.data.len());
+            println!("✅ initialized: {}  (analytics is {size} bytes; {} holds the per-mint stakes)", short(signature), Analytics::WITH_INTAKE);
+            Ok(())
         }
         Command::Publish { sheet, force } => {
             let tables = load(&sheet.unwrap_or_else(|| sheet_path().into()))?;
