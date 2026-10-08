@@ -5,10 +5,9 @@ use casino_core::permission;
 use casino_core::pda;
 use casino_core::CoreError;
 
-use crate::constants::{ANALYTICS_READERS, PRIVATE_CASINO};
 use casino_core::Casino;
 
-use crate::constants::TREASURIES;
+use crate::constants::{analytics_members, TREASURIES};
 use crate::Roulette;
 use crate::state::analytics::{self, Analytics};
 use crate::state::config::{self, Config, INITIAL_TABLES};
@@ -19,8 +18,8 @@ use crate::state::config::{self, Config, INITIAL_TABLES};
 ///
 /// The house is program-owned so it can be delegated to the rollup: it is the payer inside it,
 /// sponsoring each spin's ephemeral rent and every VRF request. Analytics is delegated the same
-/// way, since the settle
-/// callbacks that write it run there; its TEE permission names the admins.
+/// way, since the settle callbacks that write it run there; its TEE permission names
+/// `analytics_members()`.
 /// Accounts: [initializer, config, house, analytics, permission, permission_program,
 ///            system_program]
 #[derive(BorshDeserialize, BorshSerialize)]
@@ -105,11 +104,12 @@ impl Initialize {
         }
 
         // The TEE permission: counters are the house's books, so only the analytics readers and
-        // the casino floor may read the live copy. Both programs are members because the rollup admits an instruction that
-        // touches a permissioned account only when the *invoked program* is a member — and the
-        // settle that writes these counters is a vault instruction, exactly the reason every
-        // ledger's permission names the vault and the game alike. Created once and never
-        // rewritten: an update drops the owning program and the TEE then refuses the account.
+        // the casino floor may read the live copy. Both programs are members because the rollup
+        // admits an instruction that touches a permissioned account only when the *invoked
+        // program* is a member — and the settle that writes these counters is a vault
+        // instruction, exactly the reason every ledger's permission names the vault and the game
+        // alike. Created here once; an existing one is left as it is, and brought back to these
+        // members by `sync_analytics_permission`.
         permission::set(
             permission_program,
             analytics_account,
@@ -117,7 +117,7 @@ impl Initialize {
             permission,
             initializer,
             system_program,
-            permission::members(program_id, &[ANALYTICS_READERS.as_slice(), &[PRIVATE_CASINO]].concat()),
+            analytics_members(),
         )?;
 
         // Grow a short shelf up to the starting size, never shrink — it may hold live tables.

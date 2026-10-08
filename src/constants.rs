@@ -4,6 +4,7 @@
 
 use casino_core::chain::*;
 use casino_core::ids::{DEV_KEY, OPS_KEY, OPS_ONLY};
+use casino_core::permission;
 use casino_core::Casino;
 
 use crate::Roulette;
@@ -15,6 +16,13 @@ pub const ANALYTICS_READERS: [Pubkey; 2] = [DEV_KEY, OPS_KEY];
 
 /// The casino floor program. It is top-level over spins, so it must be a member of their permission.
 pub const PRIVATE_CASINO: Pubkey = Pubkey::from_str_const("EzQPZpLj8DccG7M7VCyr9kEm4wFLZi6pDGfxrAsLNz6z");
+
+/// Who the analytics permission names: the program and the vault, which are top-level over the
+/// settles that write the counters, then the analytics readers and the casino floor. `initialize`
+/// creates the permission with these; `sync_analytics_permission` brings a live one back to them.
+pub fn analytics_members() -> Vec<Pubkey> {
+    permission::members(&crate::ID, &[ANALYTICS_READERS.as_slice(), &[PRIVATE_CASINO]].concat())
+}
 
 /// Just the house. The whole edge is the zero, so there is no pot to feed.
 pub const TREASURIES: [&[u8]; 1] = [b"house"];
@@ -43,5 +51,10 @@ mod tests {
     fn the_floor_is_a_caller_and_reads_the_books_with_the_analytics_readers() {
         assert_eq!(Roulette::CALLERS, &[PRIVATE_CASINO]);
         assert_eq!(ANALYTICS_READERS, [DEV_KEY, OPS_KEY]);
+        assert_eq!(
+            analytics_members(),
+            [crate::ID, casino_core::ids::VAULT_PROGRAM, DEV_KEY, OPS_KEY, PRIVATE_CASINO],
+            "the program and the vault first, then the readers and the floor — and nobody else"
+        );
     }
 }

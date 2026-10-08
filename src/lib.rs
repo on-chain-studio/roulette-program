@@ -41,6 +41,9 @@ pub mod instructions {
     pub mod callback_reveal;
     pub mod request_collect;
     pub mod resolve_collect;
+
+    pub mod upgrade_permissions;
+    pub mod sync_analytics_permission;
 }
 
 pub mod state;
@@ -400,6 +403,57 @@ impl Roulette {
         Ok(args.process(
             receipt.info.as_view(), vault_authority.info.as_view(), house.info.as_view(), spin.info.as_view(), ephemeral_vault.info.as_view(),
             magic_program.info.as_view(), analytics.info.as_view(),
+        )?)
+    }
+
+    /// Admin: adds a caller to a treasury ledger's permission, or to the permission of one of this
+    /// program's own PDAs, keeping every member it has. `casino-core`'s, as on the other games.
+    #[instruction(discriminator = 22)]
+    pub fn add_caller<'a>(
+        &self,
+        admin: &Signer<'a>,
+        owner: &Account<'a>,
+        account: &Account<'a>,
+        permission: &mut Account<'a>,
+        permission_program: &Account<'a>,
+        vault_program: &Account<'a>,
+        args: AddCaller,
+    ) -> Result<()> {
+        Ok(args.process::<Roulette>(
+            admin.info.as_view(), owner.info.as_view(), account.info.as_view(), permission.info.as_view(),
+            permission_program.info.as_view(), vault_program.info.as_view(),
+        )?)
+    }
+
+    /// Permissionless: brings a spin's permission up to the members the program names today.
+    #[instruction(discriminator = 23)]
+    pub fn upgrade_permissions<'a>(
+        &self,
+        user: &Account<'a>,
+        spin: &Account<'a>,
+        spin_permission: &mut Account<'a>,
+        house: &mut Account<'a>,
+        ephemeral_vault: &mut Account<'a>,
+        magic_program: &Account<'a>,
+        permission_program: &Account<'a>,
+    ) -> Result<()> {
+        Ok(upgrade_permissions::UpgradePermissions.process(
+            user.info.as_view(), spin.info.as_view(), spin_permission.info.as_view(), house.info.as_view(),
+            ephemeral_vault.info.as_view(), magic_program.info.as_view(), permission_program.info.as_view(),
+        )?)
+    }
+
+    /// Admin: rewrites the analytics permission to exactly the members the program names today.
+    #[instruction(discriminator = 24)]
+    pub fn sync_analytics_permission<'a>(
+        &self,
+        admin: &Signer<'a>,
+        analytics: &Account<'a>,
+        permission: &mut Account<'a>,
+        permission_program: &Account<'a>,
+    ) -> Result<()> {
+        Ok(sync_analytics_permission::SyncAnalyticsPermission.process(
+            admin.info.as_view(), analytics.info.as_view(), permission.info.as_view(), permission_program.info.as_view(),
         )?)
     }
 }

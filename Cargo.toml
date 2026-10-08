@@ -29,6 +29,9 @@ bytemuck = { version = "1", features = ["derive", "min_const_generics"] }
 # The chain half every game here shares: the vault, MagicBlock, the treasury instructions.
 casino-core = { git = "ssh://git@github.com/on-chain-studio/casino-core.git" }
 roulette-engine = { path = "engine" }
+# For the ACL program's permission update, which casino-core wraps only as an addition. The same
+# version casino-core resolves, so one copy is linked.
+ephemeral-rollups-pinocchio = { version = "0.17.3", default-features = false }
 
 [profile.release]
 # Binary size is a correctness constraint: the rollup clones the program at its first-seen size.

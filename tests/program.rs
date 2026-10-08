@@ -387,12 +387,135 @@ fn a_spin_cannot_be_collected_before_the_ball_lands() {
     }
 }
 
+// ── the permission fixes ───────────────────────────────────────────────────────────────────
+
+fn acl() -> Pubkey {
+    key(casino_core::ids::PERMISSION_PROGRAM.to_bytes())
+}
+
+/// A basenet permission as the ACL program stores one: a count, then each member's flags and key.
+fn basenet_permission(account: &Pubkey, members: &[Pubkey]) -> Account {
+    let mut data = vec![0u8, 255];
+    data.extend_from_slice(account.as_ref());
+    data.push(1);
+    data.extend_from_slice(&(members.len() as u32).to_le_bytes());
+    for member in members {
+        data.push(0);
+        data.extend_from_slice(member.as_ref());
+    }
+    Account { lamports: 1_000_000_000, data, owner: acl(), executable: false, rent_epoch: 0 }
+}
+
+fn sync_analytics(admin: Pubkey, permission: Pubkey) -> Instruction {
+    Instruction::new_with_bytes(
+        program(),
+        &24u64.to_le_bytes(),
+        vec![
+            AccountMeta::new_readonly(admin, true),
+            AccountMeta::new_readonly(pda(&[b"analytics"]), false),
+            AccountMeta::new(permission, false),
+            AccountMeta::new_readonly(acl(), false),
+        ],
+    )
+}
+
+#[test]
+#[ignore = "needs cargo build-sbf"]
+fn the_analytics_permission_is_synced_by_the_admin_alone_and_only_its_own() {
+    let analytics = pda(&[b"analytics"]);
+    let permission = key(casino_core::permission::address(&casino_core::chain::Pubkey::new_from_array(analytics.to_bytes())).to_bytes());
+    let members: Vec<Pubkey> = roulette::constants::analytics_members().iter().map(|k| key(k.to_bytes())).collect();
+    let admin = key(casino_core::ids::OPS_KEY.to_bytes());
+    let accounts = |permission_key: Pubkey, held: Account| {
+        vec![(admin, wallet()), (analytics, owned(vec![0; 8])), (permission_key, held), (acl(), wallet())]
+    };
+
+    // Already naming exactly the program's members: nothing to do, and no call to make.
+    let result = mollusk().process_instruction(&sync_analytics(admin, permission), &accounts(permission, basenet_permission(&analytics, &members)));
+    assert_eq!(result.raw_result, Ok(()));
+
+    // The dev key reads the books; it does not decide who else may.
+    let dev = key(casino_core::ids::DEV_KEY.to_bytes());
+    let result = mollusk().process_instruction(
+        &sync_analytics(dev, permission),
+        &[(dev, wallet()), (analytics, owned(vec![0; 8])), (permission, basenet_permission(&analytics, &members)), (acl(), wallet())],
+    );
+    assert_eq!(result.raw_result, Err(InstructionError::MissingRequiredSignature));
+
+    // Another account's permission, or one the ACL program does not own, is not touched.
+    let elsewhere = Pubkey::new_unique();
+    let result = mollusk().process_instruction(&sync_analytics(admin, elsewhere), &accounts(elsewhere, basenet_permission(&analytics, &members)));
+    assert_eq!(result.raw_result, Err(InstructionError::InvalidSeeds));
+    let mut forged = basenet_permission(&analytics, &members);
+    forged.owner = program();
+    let result = mollusk().process_instruction(&sync_analytics(admin, permission), &accounts(permission, forged));
+    assert_eq!(result.raw_result, Err(InstructionError::IncorrectProgramId));
+}
+
+#[test]
+#[ignore = "needs cargo build-sbf"]
+fn a_spin_permission_upgrade_leaves_a_missing_permission_alone_and_refuses_a_foreign_one() {
+    let player = Player::new();
+    let house = pda(&[b"house"]);
+    let permission = Pubkey::new_unique();
+    let (vault, magic) = (Pubkey::new_unique(), Pubkey::new_unique());
+    let ix = Instruction::new_with_bytes(
+        program(),
+        &23u64.to_le_bytes(),
+        vec![
+            AccountMeta::new_readonly(player.user, false),
+            AccountMeta::new_readonly(player.spin, false),
+            AccountMeta::new(permission, false),
+            AccountMeta::new(house, false),
+            AccountMeta::new(vault, false),
+            AccountMeta::new_readonly(magic, false),
+            AccountMeta::new_readonly(acl(), false),
+        ],
+    );
+    let mut accounts = vec![
+        (player.user, wallet()),
+        (player.spin, player.spin_account(SpinStatus::Collected, 3)),
+        (permission, Account::default()),
+        (house, wallet()),
+        (vault, wallet()),
+        (magic, wallet()),
+        (acl(), wallet()),
+    ];
+    assert_eq!(mollusk().process_instruction(&ix, &accounts).raw_result, Ok(()), "the first bet makes it, not this");
+    accounts[2].1 = Account { data: vec![0; 134], owner: acl(), ..wallet() };
+    assert_eq!(mollusk().process_instruction(&ix, &accounts).raw_result, Err(InstructionError::InvalidSeeds));
+}
+
+#[test]
+#[ignore = "needs cargo build-sbf"]
+fn only_the_admin_adds_a_caller() {
+    let house = pda(&[b"house"]);
+    let ledger = key(casino_core::vault::ledger(&casino_core::chain::Pubkey::new_from_array(house.to_bytes())).to_bytes());
+    let args = casino_core::admin::AddCaller { caller: roulette::constants::PRIVATE_CASINO, treasury: Some(0), seeds: vec![] };
+    for stranger in [Pubkey::new_unique(), key(casino_core::ids::DEV_KEY.to_bytes())] {
+        let ix = instruction(
+            22,
+            &args,
+            vec![
+                AccountMeta::new_readonly(stranger, true),
+                AccountMeta::new_readonly(house, false),
+                AccountMeta::new_readonly(ledger, false),
+                AccountMeta::new(Pubkey::new_unique(), false),
+                AccountMeta::new_readonly(acl(), false),
+                AccountMeta::new_readonly(key(casino_core::ids::VAULT_PROGRAM.to_bytes()), false),
+            ],
+        );
+        let accounts: Vec<_> = ix.accounts.iter().map(|m| (m.pubkey, wallet())).collect();
+        assert_eq!(mollusk().process_instruction(&ix, &accounts).raw_result, Err(InstructionError::MissingRequiredSignature));
+    }
+}
+
 // ── dispatch ───────────────────────────────────────────────────────────────────────────────
 
 #[test]
 #[ignore = "needs cargo build-sbf"]
 fn the_reserved_and_unknown_numbers_are_refused() {
-    for number in [0u64, 15, 22, 99] {
+    for number in [0u64, 15, 25, 99] {
         let result = mollusk().process_instruction(&Instruction::new_with_bytes(program(), &number.to_le_bytes(), vec![]), &[]);
         assert!(result.raw_result.is_err(), "instruction {number} answered something");
     }
