@@ -8,6 +8,9 @@
 //! roulette-ops verify          read every table back: must match the sheet exactly
 //! roulette-ops play [table]    one real spin end to end on devnet
 //! roulette-ops status | shelf | analytics | spin [player]
+//! roulette-ops add-caller <key> --treasury house | --seed analytics
+//! roulette-ops sync-analytics-permission   the analytics permission back to the program's list
+//! roulette-ops upgrade-permissions [player] a spin's permission up to the program's members
 //! ```
 //!
 //! Devnet unless `--mainnet`; the TEE unless `--public`; the admin key is `--keypair`,
@@ -28,7 +31,7 @@ use clap::{Parser, Subcommand};
 use roulette::instructions::close_spin::CloseSpin;
 use roulette::instructions::initialize::Initialize;
 use roulette::instructions::set_table::SetTable;
-use roulette::state::analytics::{self as analytics_state, Analytics};
+use roulette::state::analytics::{self as analytics_state, Analytics, Intake};
 use roulette::state::config::{TableConfig, SHOWN_IN_ARCADE, SHOWN_IN_CASINO};
 use roulette::state::spin::{self, Spin, NO_NUMBER};
 use serde::Deserialize;
@@ -39,7 +42,7 @@ mod generated {
 
 pub use generated::Roulette;
 
-casino_ops::admin_instructions!(Roulette, grow_config);
+casino_ops::admin_instructions!(Roulette, grow_config, add_caller);
 
 impl Game for Roulette {
     type Program = roulette::Roulette;
@@ -196,6 +199,13 @@ enum Command {
     Spin { player: Option<String> },
     /// Admin: drops a stranded spin and returns its rent to the house. Rollup.
     CloseSpin { player: String },
+    /// Admin: rewrites the analytics permission to exactly the members the program names — the
+    /// program, the vault, the analytics readers and the casino floor — dropping anyone else.
+    /// Sent wherever the permission lives; a no-op once it already matches.
+    SyncAnalyticsPermission,
+    /// Brings a player's spin permission up to the members the program names, keeping the ones
+    /// it has. Permissionless; rollup. The admin's spin by default.
+    UpgradePermissions { player: Option<String> },
     /// Plays one real spin end to end at the shelf's table at this index: a small layout across
     /// red, a dozen and a straight-up, the ball, and the collect.
     Play {
@@ -315,11 +325,22 @@ async fn main() -> Result<()> {
             let live = chain.live(&analytics(), &chain.admin).await?;
             let a = live
                 .account
+                .as_ref()
                 .and_then(|a| casino_ops::decode::<Analytics>(&a.data))
                 .filter(|a| a.discriminator == analytics_state::DISCRIMINATOR)
                 .context("no analytics — run `setup`")?;
             println!("analytics {}  —  {}{}\n", analytics(), chain.describe(&live.place), if live.stale { " (basenet's copy)" } else { "" });
             println!("  taken in    {} SOL", sol(a.lamports_in));
+            // The per-mint stakes, on an account made (or grown) since they existed.
+            let intake = live.account.as_ref().and_then(|account| account.data.get(Analytics::SIZE..)).and_then(casino_ops::decode::<Intake>);
+            match intake {
+                Some(intake) => {
+                    for row in intake.stakes.iter().filter(|row| row.amount > 0 && row.mint != [0; 32]) {
+                        println!("  taken in    {} {}", short(Pubkey::new_from_array(row.mint)), row.amount);
+                    }
+                }
+                None => println!("  (no per-mint stakes on this account yet: see the README to grow it)"),
+            }
             let per = |counts: &[u64]| {
                 let lines: Vec<String> = counts.iter().enumerate().filter(|(_, n)| **n > 0).map(|(i, n)| format!("#{i}×{n}")).collect();
                 if lines.is_empty() { "none".to_string() } else { lines.join("  ") }
@@ -358,6 +379,27 @@ async fn main() -> Result<()> {
             println!("✅ the spin of {user} is closed, its rent back with the house");
             Ok(())
         }
+        Command::SyncAnalyticsPermission => {
+            let permission = permission::address(&analytics());
+            let wanted: Vec<Pubkey> = roulette::constants::analytics_members();
+            let ix = built(generated::Roulette::sync_analytics_permission_instruction(admin, analytics(), permission, PERMISSION_PROGRAM))?;
+            let signature = match chain.holding(&permission, &chain.admin).await? {
+                Some((_, there)) => there.send(&[ix], &[&chain.admin]).await?,
+                None => chain.base.send(&[ix], &[&chain.admin]).await?,
+            };
+            println!("✅ the analytics permission names {}: {}", wanted.iter().map(|k| short(*k)).collect::<Vec<_>>().join(", "), short(signature));
+            Ok(())
+        }
+        Command::UpgradePermissions { player } => {
+            let user = player.map(|p| key(&p)).transpose()?.unwrap_or(admin);
+            let spin = spin_of(&user);
+            let ix = built(generated::Roulette::upgrade_permissions_instruction(
+                user, spin, permission::address(&spin), house(), EPHEMERAL_VAULT, MAGIC_PROGRAM, PERMISSION_PROGRAM,
+            ))?;
+            let signature = chain.rollup().await?.send(&[ix], &[&chain.admin]).await?;
+            println!("✅ the spin permission of {user} is up to date: {}", short(signature));
+            Ok(())
+        }
         Command::Play { table, close, wallet } => {
             let wallet = match wallet {
                 Some(path) => keys::read(&path)?,
@@ -394,6 +436,29 @@ mod tests {
         assert_eq!(number(&shared::authorize_treasury::<Roulette>(&admin, &house).unwrap()), 12);
         assert_eq!(number(&shared::set_privacy::<Roulette>(&admin, &house, true).unwrap()), 13);
         assert_eq!(number(&shared::withdraw_house::<Roulette>(&admin, &Pubkey::default(), 1).unwrap()), 14);
+        let floor = roulette::constants::PRIVATE_CASINO;
+        let add = <Roulette as casino_ops::admin::AdminInstructions>::add_caller(
+            admin, house.address, house.ledger, permission::address(&house.ledger), PERMISSION_PROGRAM, casino_core::ids::VAULT_PROGRAM,
+            casino_core::admin::AddCaller { caller: floor, treasury: Some(0), seeds: vec![] },
+        )
+        .unwrap();
+        assert_eq!(number(&add), 22);
+    }
+
+    /// The instructions this game adds after the shared ones, by the numbers the program pins.
+    #[test]
+    fn roulette_s_own_repairs_carry_their_numbers() {
+        let user = Pubkey::new_from_array([2; 32]);
+        let upgrade = generated::Roulette::upgrade_permissions_instruction(
+            user, spin_of(&user), permission::address(&spin_of(&user)), house(), EPHEMERAL_VAULT, MAGIC_PROGRAM, PERMISSION_PROGRAM,
+        )
+        .unwrap();
+        assert_eq!(number(&upgrade), 23);
+        assert_eq!(upgrade.accounts.len(), 7);
+        let sync = generated::Roulette::sync_analytics_permission_instruction(user, analytics(), permission::address(&analytics()), PERMISSION_PROGRAM).unwrap();
+        assert_eq!(number(&sync), 24);
+        assert_eq!(sync.data.len(), 8, "no arguments: the members are the program's");
+        assert!(sync.accounts[0].is_signer);
     }
 
     /// The sheet is one the program takes, and goes on the wire as its borsh.
