@@ -1,0 +1,158 @@
+# Audit — roulette-program
+
+Read against `dev` from `f04c431` (the program as first deployed to devnet) through this change,
+2026-10-08, following a review of the game against slots-program's shape. Not an independent
+audit: a hunt, by the people who wrote the game, for ways money can leave the house or a player
+against the rules, and for what the deployed accounts got wrong. Nothing was found that moves
+money against the rules; what was found and fixed is below, and the rest of the hunt is recorded
+so it isn't re-run.
+
+> Covers the program's own code and the casino-core paths it calls (receipts, permissions,
+> ephemeral accounts, the VRF request) as they stand at casino-core `c71eff8`. Does not cover the
+> vault beyond its receipt/settle contract, the VRF oracle, the ACL and delegation programs, or the
+> enclave — trusted as documented. casino-core's own hunt is slots-program's `AUDIT.md` (the
+> pinned-CPI finding there applies here unchanged: every program roulette calls is a constant).
+
+> devnet (`RoULz5…DvS`, authority `devkDCAB…`) runs a build that predates this branch. Each fix
+> below says whether it needs the redeploy, and the README's **Devnet, today** lists the operator
+> steps for the accounts.
+
+---
+
+## Findings, fixed
+
+### 🟠 The analytics permission named the old test admin and left out the floor
+
+- [x] Code: `39d5209` (readers + floor), `9859938` (`sync_analytics_permission`, 24)
+- [ ] devnet: redeploy, then `roulette-ops sync-analytics-permission` (ops key)
+
+`initialize` built the analytics permission from the admin list, which on devnet held the test
+admin `GqJs…`; the deployed permission reads `[program, vault, dev, ops, GqJs…]`. So a key that is
+no longer an admin can read the house's books on the TEE, and the casino floor — top-level over
+the bets it places for a player — is not a member of an account those bets write, so the TEE
+refuses them. The code now builds the list from `ANALYTICS_READERS` plus the floor
+(`analytics_members()`), but `initialize` never rewrites a permission that exists, and
+`add_caller` only ever adds. Instruction 24 rewrites it to exactly `analytics_members()`, signed by
+the analytics PDA's seeds (delegated or not), admin-only, and a no-op once it matches.
+
+### 🟠 The house ledger does not admit the floor
+
+- [x] Code: `39d5209` (`CALLERS = [PRIVATE_CASINO]`), `9859938` (`add_caller`, 22)
+- [ ] devnet: redeploy, then `roulette-ops add-caller EzQPZ… --treasury house` (ops key)
+
+The house ledger was opened before the program named any callers, so its permission lacks the
+floor. A new ledger takes `CALLERS` from `open_ledger`; the existing one needs casino-core's
+`add_caller`, which roulette now carries as 22, the other games' own numbers being taken.
+
+### 🟡 A table could be published past the shelf's end, and a zeroed table aborted bets
+
+- [x] Fixed `09a64e9`; needs the redeploy. No account to repair: devnet's shelf is dense.
+
+`set_table` wrote any slot the account had room for and published everything up to it, so a
+table written at index 3 of a one-table shelf put two zeroed tables live; a bet there divided by a
+zero chip and aborted. Admin-only, and no money moved — a layout had to be priced before anything
+was taken — but the slots audit flagged the same footgun and it is cheap. `set_table` now takes a
+published index or the next one, and `layout::check` refuses a zero chip as `InvalidTable`.
+
+### 🟡 Spin reads trusted the version alone
+
+- [x] Fixed `aff058e`; needs the redeploy.
+
+`Spin::load` checked the version but not the discriminator, and `load_mut` let a version-0
+account through on the claim that no writer acts on a zeroed spin's status — but a zeroed spin
+reads as `Bought`, which `request_reveal` acts on. Not reachable: a spin is a program-owned PDA
+that `resolve_bet` creates and fills in one instruction, so a zeroed one never outlives it, and the
+reveal re-checks the user. Both reads are strict now, and `resolve_bet` alone fills a spin from
+scratch, through `Spin::overwrite`.
+
+### 🟡 A clean build took whatever casino-core's default branch held
+
+- [x] Fixed `a0d95cf`.
+
+The lockfiles had been written under the workspace's local patches: casino-core had no `source`,
+so any build outside the workspace re-resolved it from its default branch. They are now resolved
+against GitHub and pin casino-core `c71eff8`; a deploy builds with `--locked` from a clean copy
+(README). The manifests do not pin a rev — with casino-ops following the default branch, a rev
+pin loads casino-core twice and roulette-ops does not build (tried; slots dropped its rev pin for
+the same reason, `99972dd`).
+
+### 🟢 The callback numbers were not pinned
+
+- [x] Fixed `94ac73b`.
+
+Only the shared 2–14 were pinned, in roulette-ops. A receipt created before a renumbering calls
+`resolve_bet` (17) or `resolve_collect` (21) back by number, as the oracle does `callback_reveal`
+(19); every number is now pinned in `tests/layout.rs`, with the callback arguments parsed back
+through the program's own dispatcher.
+
+### 🟢 Intake folded every mint into `lamports_in`
+
+- [x] Fixed `a07e012`; needs the redeploy, and devnet's analytics account grows only when someone
+  brings it home (README, step 3).
+
+Analytics only — no payment read it. `lamports_in` now counts SOL tables alone (on devnet's
+all-SOL shelf, the number it always held) and each mint's stakes have their own row, appended
+after the counters so no reader's offsets move.
+
+---
+
+## Considered and kept
+
+### The layout is checked twice per bet — kept
+
+`request_bet` prices the receipt from `layout::check`; `resolve_bet` runs it again against the
+table it is about to stamp on the spin. The vault echoes `request_bet`'s own arguments into the
+callback and a receipt is created and consumed in one transaction, so the second check can only
+disagree if an admin re-tunes the table inside that very transaction. It stays as cheap defence:
+after `dde26d0` (constant covers, set-bit worst case, one sort instead of a scan per bet) a
+16-bet layout costs 26,962 CU in `request_bet` and 20,809 CU in `resolve_bet`, down from 34,624
+and 28,471, most of what is left being PDA searches and the CPIs.
+
+### `request_reveal` is permissionless and retryable — kept, cost unmeasured
+
+Anyone may ask for the ball on a `Bought` or `Requested` spin, so a dropped oracle callback can
+never strand a paid bet; the house pays the request. Answers are bound to the generation, so
+re-fires for one bet are harmless to the player: the first answer lands, the rest find the spin
+`Rolled`. What a re-fire costs the house is whatever the VRF program charges its payer per
+request, which we have not measured on the TEE; if it is not zero, a griefer could spend the
+house's lamports (not its ledger float) by re-firing. slots shares the design. Worth measuring,
+and if needed a few slots' wait between re-fires.
+
+### Permissionless collect — kept
+
+`request_collect` names the spin's own player as the receipt's owner and the payout is priced from
+the spin alone (`request_collect::payout`, also what `resolve_collect` books), so whoever sends it,
+the player is paid exactly what the layout won, once.
+
+---
+
+## Invariants (each with the line that holds it)
+
+| Claim | Where |
+|---|---|
+| A layout is on a spin if and only if its stake settled. | `request_bet.rs`, `resolve_bet.rs` (written only in the settle callback) |
+| Both sides of a bet accept exactly the same layouts, priced the same. | `utils/layout.rs` (`check`), used by both |
+| One spin can never cost the house more than its table's `max_payout`. | `layout.rs` + `roulette_engine::worst_case` |
+| The edge is the zero, 1/37 on every bet, no more. | `engine` — `every_bet_returns_thirty_six_units_across_the_wheel` |
+| A live spin is never overwritten; the next bet needs it collected. | `resolve_bet.rs` (`AlreadyInitialized`); `tests/callbacks.rs` |
+| A spin pays once. | `resolve_collect.rs` (`Rolled` → `Collected`, else `WrongStatus`); `a_spin_pays_once` |
+| The terms a bet was bought under are the ones it is paid under. | `resolve_bet.rs` stamps them, `request_collect.rs` reads them off the spin |
+| A late VRF answer for an earlier bet cannot land. | `request_reveal.rs` (generation in the args), `callback_reveal.rs` |
+| Only the program's scoped VRF identity lands the ball, and only on the spin of the user it names. | `callback_reveal.rs` |
+| The settle callbacks answer only to the vault's authority. | `receipt::require_callback`, in both callbacks |
+| A spin is readable on the TEE only by its player, the vault and the floor. | `resolve_bet.rs` (`spin_members`), `upgrade_permissions.rs` |
+| Only the ops key signs an admin instruction. | `constants.rs` (`OPS_ONLY`) |
+| A spin's head never moves, so any older spin still refuses a live bet and carries its generation. | `state/spin.rs` (`Head`, offset asserts) |
+| The wire numbers never move. | `tests/layout.rs` |
+| Every program roulette calls is a constant. | casino-core `vault.rs`, `vrf.rs`, `magicblock.rs`, `receipt.rs`, `permission.rs` |
+
+---
+
+## Not covered, deliberately
+
+The vault beyond its receipt/settle contract, the VRF oracle's unpredictability and its
+identity-to-callback binding, the ACL and delegation programs, and the enclave — all trusted as
+documented. The Magic program's ephemeral create and resize and the ACL program's updates are run
+in `tests/callbacks.rs` against stand-ins that do to the accounts what the real ones do; the
+resize itself (on a spin left at another size, which no deployed spin is) and the analytics
+permission rewrite against a delegated account have not run against the real programs.
