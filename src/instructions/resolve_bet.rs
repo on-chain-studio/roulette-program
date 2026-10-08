@@ -1,6 +1,6 @@
 use borsh::{BorshDeserialize, BorshSerialize};
 use casino_core::chain::*;
-use casino_core::magicblock::{create_ephemeral_account, EPHEMERAL_VAULT_ID, MEMBER_READ};
+use casino_core::magicblock::{create_ephemeral_account, resize_ephemeral_account, EPHEMERAL_VAULT_ID, MEMBER_READ};
 use casino_core::permission;
 use casino_core::{pda, receipt, CoreError};
 use roulette_engine::MAX_BETS;
@@ -57,21 +57,28 @@ impl ResolveBet {
 
         // The spin is reused: the previous bet on it must be paid out first. A second stake
         // settling while one is live fails here — and having failed, the vault's post-CPI
-        // assertion unwinds the whole settle, so the player is not charged for it.
+        // assertion unwinds the whole settle, so the player is not charged for it. The previous
+        // spin is read by its head alone, so one left at an older layout still carries its
+        // generation on.
         let (generation, number, seed) = if spin_account.data_len() == 0 {
             (1, NO_NUMBER, [0; 32])
         } else {
             if !spin_account.owned_by(program_id) {
                 return Err(ProgramError::IllegalOwner);
             }
-            let previous = *Spin::load(spin_account)?;
+            let previous = Spin::head(spin_account)?;
             if previous.user != self.human.to_bytes() || previous.discriminator != spin::DISCRIMINATOR {
                 return Err(CoreError::Unauthorized.into());
             }
             if previous.status != SpinStatus::Collected as u64 {
                 return Err(CoreError::AlreadyInitialized.into());
             }
-            (previous.generation.checked_add(1).ok_or(ProgramError::ArithmeticOverflow)?, previous.number, previous.seed)
+            // The last result carries over from a spin at this layout; an older one starts blank.
+            let (number, seed) = match Spin::load(spin_account) {
+                Ok(s) if spin_account.data_len() == Spin::WITH_TERMS => (s.number, s.seed),
+                _ => (NO_NUMBER, [0; 32]),
+            };
+            (previous.generation.checked_add(1).ok_or(ProgramError::ArithmeticOverflow)?, number, seed)
         };
 
         let terms = *Config::item(config_account, self.table_id)?;
@@ -83,10 +90,18 @@ impl ResolveBet {
                 Spin::WITH_TERMS as u32,
                 &[&[b"house", &[house_bump]], &[b"spin", self.human.as_ref(), &[spin_bump]]],
             )?;
+        } else if spin_account.data_len() != Spin::WITH_TERMS {
+            // Left at another layout: brought to this one in place, so its address, and the
+            // permission keyed to it, stay. The house sponsors the difference, as it did the rent.
+            resize_ephemeral_account(
+                house, spin_account, ephemeral_vault, magic_program,
+                Spin::WITH_TERMS as u32,
+                &[&[b"house", &[house_bump]]],
+            )?;
         }
 
         {
-            let s = Spin::load_mut(spin_account)?;
+            let s = Spin::overwrite(spin_account)?;
             s.discriminator = spin::DISCRIMINATOR;
             s.version = spin::VERSION;
             s.user = self.human.to_bytes();
@@ -99,6 +114,7 @@ impl ResolveBet {
             s.number = number;
             s.seed = seed;
             s.count = self.bets.len() as u8;
+            s._pad = [0; 6];
             s.bets = [Bet { amount: 0, kind: 0, a: 0, b: 0, _pad: [0; 5] }; MAX_BETS];
             for (slot, bet) in s.bets.iter_mut().zip(&self.bets) {
                 *slot = Bet { amount: bet.amount, kind: bet.kind, a: bet.a, b: bet.b, _pad: [0; 5] };

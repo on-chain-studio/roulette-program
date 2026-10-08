@@ -45,6 +45,10 @@ impl Bet {
 /// Carries its own `terms`, copied from the shelf at purchase, so a re-tuned table cannot rewrite
 /// a bet someone already owns. Private on the rollup: its permission names the player, so nobody
 /// else can read a layout or a result.
+///
+/// The fields up to `generation` are the [`Head`]: no layout change may move them, because the
+/// next bet reads them off whatever layout the account was left at. Everything after may change,
+/// with `VERSION`; `resolve_bet` resizes a spin left at another size before it writes the new one.
 #[repr(C)]
 #[derive(Pod, Zeroable, Clone, Copy)]
 pub struct Spin {
@@ -70,17 +74,47 @@ pub struct Spin {
     pub bets:          [Bet; MAX_BETS],
 }
 
+/// The part of a spin every layout keeps in place: whose it is, where it stands, and how many bets
+/// it has carried. Enough for the next bet to refuse a live spin and to carry the generation on,
+/// whatever version the account was written at.
+#[repr(C)]
+#[derive(Pod, Zeroable, Clone, Copy)]
+pub struct Head {
+    pub discriminator: u64,
+    pub version:       u64,
+    pub user:          [u8; 32],
+    pub consenter:     [u8; 32],
+    pub table_id:      u64,
+    pub status:        u64,
+    pub generation:    u64,
+}
+
 const _: () = assert!(size_of::<Bet>() == 16);
 const _: () = assert!(size_of::<Spin>() == 408);
+const _: () = assert!(size_of::<Head>() == 104);
+// The head is the spin's own prefix, field for field.
+const _: () = assert!(core::mem::offset_of!(Spin, user) == core::mem::offset_of!(Head, user));
+const _: () = assert!(core::mem::offset_of!(Spin, status) == core::mem::offset_of!(Head, status));
+const _: () = assert!(core::mem::offset_of!(Spin, generation) == core::mem::offset_of!(Head, generation));
+const _: () = assert!(core::mem::offset_of!(Spin, stake) == size_of::<Head>());
 
 impl Spin {
     pub const SIZE: usize = size_of::<Self>();
 
-    /// A spin with its terms printed after it.
+    /// A spin with its terms printed after it: the size every spin is created at, and the size
+    /// `resolve_bet` brings an account left at another layout back to.
     pub const WITH_TERMS: usize = Self::SIZE + size_of::<TableConfig>();
 
     pub fn wagers(&self) -> impl Iterator<Item = Wager> + '_ {
         self.bets[..(self.count as usize).min(MAX_BETS)].iter().map(Bet::wager)
+    }
+
+    /// The head of whatever spin the account holds, at any version. Nothing is checked but its
+    /// size: the caller judges the discriminator, the owner and the status.
+    pub fn head(account: &AccountInfo) -> Result<Head, ProgramError> {
+        let data = account.try_borrow()?;
+        let bytes = data.get(..size_of::<Head>()).ok_or(ProgramError::InvalidAccountData)?;
+        bytemuck::try_pod_read_unaligned::<Head>(bytes).map_err(|_| ProgramError::InvalidAccountData)
     }
 
     /// Read-only, for the paths that must not write — `request_collect` reads a spin it is
@@ -91,20 +125,26 @@ impl Spin {
         let s = bytemuck::try_from_bytes::<Self>(&data[..Self::SIZE])
             .map_err(|_| ProgramError::InvalidAccountData)
             .map(|r| unsafe { &*(r as *const Self) })?;
-        if s.version != VERSION { return Err(ProgramError::InvalidAccountData); }
+        if s.discriminator != DISCRIMINATOR || s.version != VERSION { return Err(ProgramError::InvalidAccountData); }
         Ok(s)
     }
 
+    /// For the writers that move a live spin along — the reveal, its callback, the collect. As
+    /// strict as `load`: a spin that is not one, or not at this layout, is never written.
     pub fn load_mut<'a>(account: &AccountInfo) -> Result<&'a mut Self, ProgramError> {
+        let s = Self::overwrite(account)?;
+        if s.discriminator != DISCRIMINATOR || s.version != VERSION { return Err(ProgramError::InvalidAccountData); }
+        Ok(s)
+    }
+
+    /// The account as a spin, whatever it holds: for `resolve_bet` alone, which writes every field
+    /// of a just-created or just-collected spin before anything reads it.
+    pub fn overwrite<'a>(account: &AccountInfo) -> Result<&'a mut Self, ProgramError> {
         let mut data = account.try_borrow_mut_data()?;
         if data.len() < Self::SIZE { return Err(ProgramError::InvalidAccountData); }
-        let s = bytemuck::try_from_bytes_mut::<Self>(&mut data[..Self::SIZE])
+        bytemuck::try_from_bytes_mut::<Self>(&mut data[..Self::SIZE])
             .map_err(|_| ProgramError::InvalidAccountData)
-            .map(|r| unsafe { &mut *(r as *mut Self) })?;
-        // 0 is a just-created account the settle callback is about to initialise. Every other
-        // writer is gated on a status a zeroed spin cannot have. Reads use `load`, which is strict.
-        if s.version != 0 && s.version != VERSION { return Err(ProgramError::InvalidAccountData); }
-        Ok(s)
+            .map(|r| unsafe { &mut *(r as *mut Self) })
     }
 
     /// The terms this spin was bought under.

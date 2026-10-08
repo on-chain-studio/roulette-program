@@ -218,6 +218,27 @@ fn a_callback_aimed_at_a_stranger_s_spin_is_refused() {
     assert_eq!(result.raw_result, core(casino_core::CoreError::InvalidPDA));
 }
 
+#[test]
+#[ignore = "needs cargo build-sbf"]
+fn only_a_spin_at_this_layout_is_ever_written() {
+    // A zeroed account, another discriminator, another version: none is a spin the reveal may
+    // move along, whatever its status field happens to say.
+    let player = Player::new();
+    let mut zeroed = player.spin_account(SpinStatus::Requested, 3);
+    zeroed.data.iter_mut().for_each(|b| *b = 0);
+    let mut stranger = player.spin_account(SpinStatus::Requested, 3);
+    stranger.data[..8].copy_from_slice(&99u64.to_le_bytes());
+    let mut newer = player.spin_account(SpinStatus::Requested, 3);
+    newer.data[8..16].copy_from_slice(&(spin::VERSION + 1).to_le_bytes());
+    for account in [zeroed, stranger, newer] {
+        let result = mollusk().process_instruction(
+            &reveal(vrf_identity(), true, player.spin, [1; 32], 3),
+            &[(vrf_identity(), wallet()), (player.spin, account)],
+        );
+        assert_eq!(result.raw_result, Err(InstructionError::InvalidAccountData));
+    }
+}
+
 // ── the shelf ──────────────────────────────────────────────────────────────────────────────
 
 #[test]
