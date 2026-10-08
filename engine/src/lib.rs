@@ -86,16 +86,24 @@ pub struct Wager {
 /// A set of pockets, bit `n` for number `n`.
 pub type Cover = u64;
 
-fn range(from: u8, to: u8) -> Cover {
-    (from..=to).fold(0, |m, n| m | 1 << n)
+/// Every number from `from` to `to`, both included (`to` at most 36).
+const fn range(from: u8, to: u8) -> Cover {
+    ((1 << (to + 1)) - 1) & !((1 << from) - 1)
 }
 
-fn every(step: u8, from: u8) -> Cover {
-    (from..=36).step_by(step as usize).fold(0, |m, n| m | 1 << n)
+/// Every `step`th number from `from` up to 36.
+const fn every(step: u8, from: u8) -> Cover {
+    let mut m = 0;
+    let mut n = from;
+    while n <= 36 {
+        m |= 1 << n;
+        n += step;
+    }
+    m
 }
 
-/// The red numbers as a cover, built once at compile time: a layout's price is checked on chain
-/// for every pocket, so a scan of `RED` per pocket would cost the transaction its compute budget.
+/// The red numbers as a cover. A layout's price is checked on chain for every bet, twice, so the
+/// fixed covers below are worked out at compile time rather than by a scan per bet.
 const RED_COVER: Cover = {
     let mut m = 0;
     let mut i = 0;
@@ -105,6 +113,10 @@ const RED_COVER: Cover = {
     }
     m
 };
+const BLACK_COVER: Cover = range(1, 36) & !RED_COVER;
+const ODD_COVER: Cover = every(2, 1);
+const EVEN_COVER: Cover = every(2, 2);
+const COLUMN_COVERS: [Cover; 3] = [every(3, 1), every(3, 2), every(3, 3)];
 
 fn is_red(n: u8) -> bool {
     RED_COVER & (1 << n) != 0
@@ -130,12 +142,12 @@ pub fn cover(kind: u8, a: u8, b: u8) -> Option<Cover> {
         SIX_LINE if (1..=31).contains(&a) && a % 3 == 1 => range(a, a + 5),
         TRIO if a == 1 || a == 2 => 1 | 1 << a | 1 << (a + 1),
         FIRST_FOUR => range(0, 3),
-        COLUMN if (1..=3).contains(&a) => every(3, a),
+        COLUMN if (1..=3).contains(&a) => COLUMN_COVERS[a as usize - 1],
         DOZEN if (1..=3).contains(&a) => range((a - 1) * 12 + 1, a * 12),
-        RED_BET => (1..=36).filter(|&n| is_red(n)).fold(0, |m, n| m | 1 << n),
-        BLACK_BET => (1..=36).filter(|&n| !is_red(n)).fold(0, |m, n| m | 1 << n),
-        ODD => every(2, 1),
-        EVEN => every(2, 2),
+        RED_BET => RED_COVER,
+        BLACK_BET => BLACK_COVER,
+        ODD => ODD_COVER,
+        EVEN => EVEN_COVER,
         LOW => range(1, 18),
         HIGH => range(19, 36),
         _ => return None,
@@ -178,17 +190,17 @@ pub fn payout(wagers: &[Wager], number: u8) -> Option<u64> {
 }
 
 /// The most a layout can return, over every pocket — what the house must be able to pay. Each
-/// bet's cover is worked out once and its return added to every pocket it covers, so the cost is
-/// one pass over the layout rather than one per pocket.
+/// bet's cover is worked out once and its return added to each pocket it covers, visiting only
+/// those, so the cost is one pass over the layout rather than one per pocket.
 pub fn worst_case(wagers: &[Wager]) -> Option<u64> {
     let mut totals = [0u64; POCKETS as usize];
     for w in wagers {
-        let c = cover(w.kind, w.a, w.b)?;
+        let mut c = cover(w.kind, w.a, w.b)?;
         let paid = w.amount.checked_mul(RETURN)? / c.count_ones() as u64;
-        for (n, total) in totals.iter_mut().enumerate() {
-            if c & (1 << n) != 0 {
-                *total = total.checked_add(paid)?;
-            }
+        while c != 0 {
+            let n = c.trailing_zeros() as usize;
+            totals[n] = totals[n].checked_add(paid)?;
+            c &= c - 1;
         }
     }
     totals.into_iter().max()
@@ -319,6 +331,26 @@ mod tests {
         assert_eq!(returns(&bet(COLUMN, 1, 0), 0), Some(0));
         assert_eq!(returns(&bet(STRAIGHT, 0, 0), 0), Some(36_000));
         assert_eq!(returns(&bet(FIRST_FOUR, 0, 0), 0), Some(9_000));
+    }
+
+    #[test]
+    fn the_fixed_covers_are_the_numbers_they_name() {
+        // Worked out at compile time by bit arithmetic; checked here against the plain reading.
+        let of = |keep: &dyn Fn(u8) -> bool| (0..=36u8).filter(|&n| keep(n)).fold(0u64, |m, n| m | 1 << n);
+        assert_eq!(cover(RED_BET, 0, 0), Some(of(&|n| RED.contains(&n))));
+        assert_eq!(cover(BLACK_BET, 0, 0), Some(of(&|n| n > 0 && !RED.contains(&n))));
+        assert_eq!(cover(ODD, 0, 0), Some(of(&|n| n % 2 == 1)));
+        assert_eq!(cover(EVEN, 0, 0), Some(of(&|n| n > 0 && n % 2 == 0)));
+        assert_eq!(cover(LOW, 0, 0), Some(of(&|n| (1..=18).contains(&n))));
+        assert_eq!(cover(HIGH, 0, 0), Some(of(&|n| n >= 19)));
+        assert_eq!(cover(FIRST_FOUR, 0, 0), Some(of(&|n| n <= 3)));
+        for a in 1..=3u8 {
+            assert_eq!(cover(COLUMN, a, 0), Some(of(&|n| n > 0 && n % 3 == a % 3)));
+            assert_eq!(cover(DOZEN, a, 0), Some(of(&|n| n > 12 * (a - 1) && n <= 12 * a)));
+        }
+        for a in (1..=34u8).step_by(3) {
+            assert_eq!(cover(STREET, a, 0), Some(of(&|n| (a..a + 3).contains(&n))));
+        }
     }
 
     #[test]

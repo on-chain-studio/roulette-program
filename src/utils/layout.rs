@@ -20,28 +20,33 @@ pub fn check(table: &TableConfig, bets: &[PlaceBet]) -> Result<u64, ProgramError
     if bets.is_empty() || bets.len() > MAX_BETS {
         return Err(GameError::InvalidBet.into());
     }
-    let wagers: Vec<Wager> = bets.iter().map(PlaceBet::wager).collect();
-    for (i, w) in wagers.iter().enumerate() {
+    // On the stack: the layout is at most MAX_BETS long, and this runs twice per bet.
+    let mut wagers = [Wager::default(); MAX_BETS];
+    for (slot, bet) in wagers.iter_mut().zip(bets) {
+        *slot = bet.wager();
+    }
+    let wagers = &mut wagers[..bets.len()];
+    for w in wagers.iter() {
         if cover(w.kind, w.a, w.b).is_none() {
             return Err(GameError::InvalidBet.into());
         }
         if w.amount == 0 || w.amount % table.step != 0 {
             return Err(GameError::BetOutOfLimits.into());
         }
-        // The limits are per spot: every chip the layout stacks on the same spot counts together.
-        let same = |o: &&Wager| (o.kind, o.a, o.b) == (w.kind, w.a, w.b);
-        if wagers[..i].iter().any(|o| same(&o)) {
-            continue;
-        }
-        let on_spot = wagers[i..].iter().filter(same).try_fold(0u64, |sum, o| sum.checked_add(o.amount));
-        match on_spot {
+    }
+    // The worst case and the stake do not depend on the order, so the layout is sorted by spot
+    // first: the limits are per spot, every chip the layout stacks on one counting together, and
+    // sorted, each spot's chips sit side by side — one pass, not a scan per bet.
+    wagers.sort_unstable_by_key(|w| (w.kind, w.a, w.b));
+    for spot in wagers.chunk_by(|x, y| (x.kind, x.a, x.b) == (y.kind, y.a, y.b)) {
+        match spot.iter().try_fold(0u64, |sum, w| sum.checked_add(w.amount)) {
             Some(total) if total >= table.min_bet && total <= table.max_bet => {}
             _ => return Err(GameError::BetOutOfLimits.into()),
         }
     }
-    match worst_case(&wagers) {
+    match worst_case(wagers) {
         Some(worst) if worst <= table.max_payout => {}
         _ => return Err(GameError::PayoutTooLarge.into()),
     }
-    stake(&wagers).ok_or(ProgramError::ArithmeticOverflow)
+    stake(wagers).ok_or(ProgramError::ArithmeticOverflow)
 }

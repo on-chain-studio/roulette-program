@@ -253,6 +253,14 @@ impl Player {
         Self { user, session: Pubkey::new_unique(), spin: pda(&[b"spin", user.as_ref()]) }
     }
 
+    /// The same player every run, for the tests that print compute: the PDA searches the program
+    /// makes (the spin's, the receipt's) cost about 1,500 CU per bump they try, so a fresh key
+    /// would move the numbers.
+    fn fixed() -> Self {
+        let user = key([1; 32]);
+        Self { user, session: key([2; 32]), spin: pda(&[b"spin", user.as_ref()]) }
+    }
+
     fn spin_permission(&self) -> Pubkey {
         fixed(casino_core::permission::address(&core_key(&self.spin)))
     }
@@ -374,7 +382,7 @@ fn core(error: casino_core::CoreError) -> Result<(), InstructionError> {
 #[test]
 #[ignore = "needs cargo build-sbf"]
 fn the_first_settled_stake_creates_a_private_spin_carrying_the_layout_and_its_terms() {
-    let player = Player::new();
+    let player = Player::fixed();
     let ix = resolve_bet(&player, 0, layout(), true);
     let result = mollusk().process_instruction(&ix, &bet_accounts(&ix, Player::no_spin(), no_permission(), books(false)));
     assert_eq!(result.raw_result, Ok(()));
@@ -432,7 +440,7 @@ fn a_live_spin_is_never_reused() {
 #[test]
 #[ignore = "needs cargo build-sbf"]
 fn a_collected_spin_takes_the_next_bet_one_generation_on() {
-    let player = Player::new();
+    let player = Player::fixed();
     let ix = resolve_bet(&player, 0, layout(), true);
     let result = mollusk().process_instruction(
         &ix,
@@ -610,7 +618,7 @@ fn collect_accounts(instruction: &Instruction, spin: Account, books: Account) ->
 fn a_settled_payout_marks_the_spin_collected_and_books_what_it_paid() {
     // The spin's layout is 0.1 on red and 0.01 straight-up on 17. 17 is black: the straight-up
     // pays 0.36, red loses. 32 is red: red pays 0.2.
-    let player = Player::new();
+    let player = Player::fixed();
     for (number, paid) in [(17u8, 36 * SOL / 100), (32, 2 * SOL / 10), (0, 0)] {
         let mut spin = player.spin_account(SpinStatus::Rolled, 3);
         spin.data[std::mem::offset_of!(Spin, number)] = number;
@@ -790,7 +798,7 @@ fn request_bet(player: &Player, bets: Vec<PlaceBet>) -> (Instruction, Vec<(Pubke
 #[test]
 #[ignore = "needs cargo build-sbf"]
 fn request_bet_prices_the_layout_and_asks_the_vault_for_exactly_that() {
-    let player = Player::new();
+    let player = Player::fixed();
     for (name, bets) in [("3 bets", layout()), ("16 bets", widest())] {
         let stake: u64 = bets.iter().map(|b| b.amount).sum();
         let (ix, accounts) = request_bet(&player, bets);
