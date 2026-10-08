@@ -242,6 +242,22 @@ fn an_admin_publishes_a_table_and_a_stranger_cannot() {
     }
 }
 
+#[test]
+#[ignore = "needs cargo build-sbf"]
+fn a_table_is_written_over_a_published_one_or_next_to_them_never_past() {
+    // Writing past the end would publish every zeroed slot in between as a live table.
+    let config = pda(&[b"config"]);
+    let admin = key(casino_core::ids::OPS_KEY.to_bytes());
+    let set = |index: u8| {
+        instruction(5, SetTable { index, ..table() }, vec![AccountMeta::new_readonly(admin, true), AccountMeta::new(config, false)])
+    };
+    let one = [table().build_for_test()];
+    for (index, expected) in [(0u8, Ok(())), (1, Ok(())), (2, game(GameError::InvalidTable)), (3, game(GameError::InvalidTable))] {
+        let result = mollusk().process_instruction(&set(index), &[(admin, wallet()), (config, shelf(&one))]);
+        assert_eq!(result.raw_result, expected, "index {index}");
+    }
+}
+
 // ── what a bet is refused for, before any money moves ──────────────────────────────────────
 
 fn bet_on(player: &Player, bets: Vec<PlaceBet>) -> Result<(), InstructionError> {

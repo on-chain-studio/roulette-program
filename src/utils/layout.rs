@@ -12,6 +12,11 @@ use crate::state::config::TableConfig;
 /// The layout's total stake, once every bet is on the layout and within the table's limits and
 /// the worst pocket is within what the table pays.
 pub fn check(table: &TableConfig, bets: &[PlaceBet]) -> Result<u64, ProgramError> {
+    // A zeroed slot is not a table: `set_table` never publishes one, and this keeps a chip of
+    // zero from reaching the division below on a shelf written before it refused them.
+    if table.step == 0 {
+        return Err(GameError::InvalidTable.into());
+    }
     if bets.is_empty() || bets.len() > MAX_BETS {
         return Err(GameError::InvalidBet.into());
     }

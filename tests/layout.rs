@@ -86,6 +86,15 @@ fn a_layout_whose_worst_pocket_pays_too_much_is_refused() {
 }
 
 #[test]
+fn a_zeroed_table_takes_nothing() {
+    // What an unwritten slot holds. `set_table` never publishes one; were one live anyway, a bet
+    // is refused as no table at all instead of dividing by a zero chip.
+    let zeroed = TableConfig { step: 0, min_bet: 0, max_bet: 0, max_payout: 0, ..terms() };
+    assert_eq!(layout::check(&zeroed, &[bet(RED_BET, 0, 0, SOL / 100)]), Err(ProgramError::Custom(GameError::InvalidTable as u32)));
+    assert_eq!(layout::check(&zeroed, &[bet(RED_BET, 0, 0, 0)]), Err(ProgramError::Custom(GameError::InvalidTable as u32)));
+}
+
+#[test]
 fn a_table_must_be_able_to_take_and_pay_its_own_bets() {
     assert!(table().validate().is_ok());
     let bad = [

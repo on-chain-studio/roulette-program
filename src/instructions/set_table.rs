@@ -4,11 +4,13 @@ use casino_core::chain::*;
 use casino_core::{pda, Casino};
 use roulette_engine::{MAX_BETS, RETURN};
 
+use crate::error::GameError;
 use crate::state::config::*;
 use crate::Roulette;
 
 /// Writes one table of the public shelf: its chip, its limits and the most a spin may pay.
-/// Admin only. One table per transaction.
+/// Admin only. One table per transaction, at an index already published (a rewrite) or the next
+/// one (an addition) — never past it, which would publish the zeroed slots in between.
 /// Accounts: [admin (signer), config]
 #[derive(BorshDeserialize, BorshSerialize)]
 pub struct SetTable {
@@ -72,6 +74,9 @@ impl SetTable {
         self.validate()?;
 
         let index = self.index as usize;
+        if index as u64 > Config::load(config_account)?.count {
+            return Err(GameError::InvalidTable.into());
+        }
         *Config::slot_mut(config_account, index)? = self.build();
         Config::publish(config_account, index)
     }
