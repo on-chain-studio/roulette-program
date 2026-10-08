@@ -11,6 +11,10 @@ pub const VERSION:       u64 = 1;
 pub const TABLE_SLOTS: usize = 16;
 pub const TOKEN_SLOTS: usize = 16;
 
+// Every offset after the header is wire format: the CLI and the hosted watcher read them.
+const _: () = assert!(size_of::<Analytics>() == 920);
+const _: () = assert!(size_of::<Intake>() == 640);
+
 /// `["analytics"]` — lifetime money counters. Written only by the settle callbacks, so every
 /// number is settled money rather than a request that might still fail. Delegated to the rollup
 /// alongside the house PDA, since that is where the callbacks run.
@@ -19,8 +23,8 @@ pub const TOKEN_SLOTS: usize = 16;
 pub struct Analytics {
     pub discriminator: u64,
     pub version:       u64,
-    /// Gross stakes taken, in each table's own base units folded together — exact while the
-    /// shelf is SOL-only, indicative once token tables exist (the per-mint rows stay exact).
+    /// Gross stakes taken at SOL tables, in lamports. A token table's stakes are counted in
+    /// [`Intake`] alone, never folded in here.
     pub lamports_in:     u64,
     pub spins_placed:    [u64; TABLE_SLOTS],
     pub spins_collected: [u64; TABLE_SLOTS],
@@ -28,8 +32,30 @@ pub struct Analytics {
     pub payouts:         [PayoutRow; TOKEN_SLOTS],
 }
 
+/// After the counters: lifetime stakes per mint, SOL's included, claimed row by row like the
+/// payouts. Appended rather than inserted, so every offset a reader of the counters above knows
+/// stays where it was. An account created before it has no room for it, and counts SOL alone in
+/// `lamports_in` until `initialize` grows it on basenet (the README has the steps).
+#[repr(C)]
+#[derive(Pod, Zeroable, Clone, Copy)]
+pub struct Intake {
+    pub stakes: [PayoutRow; TOKEN_SLOTS],
+}
+
 impl Analytics {
     pub const SIZE: usize = size_of::<Self>();
+
+    /// The size `initialize` creates the account at, and grows a short one to.
+    pub const WITH_INTAKE: usize = Self::SIZE + size_of::<Intake>();
+
+    /// The per-mint stakes, or `None` on an account from before they existed.
+    pub fn intake_mut<'a>(account: &AccountInfo) -> Result<Option<&'a mut Intake>, ProgramError> {
+        let mut data = account.try_borrow_mut_data()?;
+        let Some(bytes) = data.get_mut(Self::SIZE..Self::WITH_INTAKE) else { return Ok(None) };
+        bytemuck::try_from_bytes_mut::<Intake>(bytes)
+            .map_err(|_| ProgramError::InvalidAccountData)
+            .map(|r| Some(unsafe { &mut *(r as *mut Intake) }))
+    }
 
     pub fn load_mut<'a>(account: &AccountInfo) -> Result<&'a mut Self, ProgramError> {
         let mut data = account.try_borrow_mut_data()?;

@@ -1,6 +1,7 @@
 use borsh::{BorshDeserialize, BorshSerialize};
 use casino_core::chain::*;
 use casino_core::magicblock::{create_ephemeral_account, resize_ephemeral_account, EPHEMERAL_VAULT_ID, MEMBER_READ};
+use casino_core::ids::SOL_MINT;
 use casino_core::permission;
 use casino_core::{pda, receipt, CoreError};
 use roulette_engine::MAX_BETS;
@@ -128,12 +129,20 @@ impl ResolveBet {
             spin_members(&self.human), MEMBER_READ,
         )?;
 
-        // This callback only fires on a settled stake, so the count is settled money.
+        // This callback only fires on a settled stake, so the count is settled money. Each mint
+        // is counted as itself: lamports are only ever added to lamports.
         pda::validate(program_id, analytics_account, &[b"analytics"])?;
-        let a = Analytics::load_mut(analytics_account)?;
-        a.lamports_in = a.lamports_in.saturating_add(stake);
-        if let Some(slot) = a.spins_placed.get_mut(self.table_id as usize) {
-            casino_core::analytics::count(slot);
+        {
+            let a = Analytics::load_mut(analytics_account)?;
+            if terms.mint == SOL_MINT {
+                a.lamports_in = a.lamports_in.saturating_add(stake);
+            }
+            if let Some(slot) = a.spins_placed.get_mut(self.table_id as usize) {
+                casino_core::analytics::count(slot);
+            }
+        }
+        if let Some(intake) = Analytics::intake_mut(analytics_account)? {
+            casino_core::analytics::record_payout(&mut intake.stakes, &terms.mint, stake);
         }
 
         Ok(())

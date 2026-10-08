@@ -19,7 +19,8 @@ use crate::state::config::{self, Config, INITIAL_TABLES};
 /// The house is program-owned so it can be delegated to the rollup: it is the payer inside it,
 /// sponsoring each spin's ephemeral rent and every VRF request. Analytics is delegated the same
 /// way, since the settle callbacks that write it run there; its TEE permission names
-/// `analytics_members()`.
+/// `analytics_members()`. Re-run on an analytics account from before the per-mint stakes, while
+/// it is undelegated, it grows the account to make room for them.
 /// Accounts: [initializer, config, house, analytics, permission, permission_program,
 ///            system_program]
 #[derive(BorshDeserialize, BorshSerialize)]
@@ -91,8 +92,8 @@ impl Initialize {
                 &system_instruction::create_account(
                     initializer.address(),
                     analytics_account.address(),
-                    pda::min_balance(Analytics::SIZE),
-                    Analytics::SIZE as u64,
+                    pda::min_balance(Analytics::WITH_INTAKE),
+                    Analytics::WITH_INTAKE as u64,
                     program_id,
                 ),
                 &[initializer.clone(), analytics_account.clone()],
@@ -101,6 +102,12 @@ impl Initialize {
             let a = Analytics::load_mut(analytics_account)?;
             a.discriminator = analytics::DISCRIMINATOR;
             a.version = analytics::VERSION;
+        } else if analytics_account.data_len() < Analytics::WITH_INTAKE && analytics_account.owned_by(program_id) {
+            // Made before the per-mint stakes: grown in place, the counters kept. Only while it is
+            // home — a delegated copy cannot be resized, and is left counting SOL alone until it
+            // is brought back (undelegate, re-run this, delegate again).
+            top_up(initializer, analytics_account, system_program, Analytics::WITH_INTAKE)?;
+            analytics_account.resize(Analytics::WITH_INTAKE)?;
         }
 
         // The TEE permission: counters are the house's books, so only the analytics readers and
@@ -121,18 +128,8 @@ impl Initialize {
         )?;
 
         // Grow a short shelf up to the starting size, never shrink — it may hold live tables.
-        // Rent must come with the growth or the resize fails the runtime's exemption check.
         if config_account.data_len() < initial {
-            let required = pda::min_balance(initial);
-            let held = config_account.lamports();
-            if held < required {
-                invoke(
-                    &system_instruction::transfer(
-                        initializer.address(), config_account.address(), required - held,
-                    ),
-                    &[initializer.clone(), config_account.clone(), system_program.clone()],
-                )?;
-            }
+            top_up(initializer, config_account, system_program, initial)?;
             config_account.resize(initial)?;
         }
 
@@ -151,4 +148,18 @@ impl Initialize {
 
         Ok(())
     }
+}
+
+/// Rent for `account` at `size`, from the initializer, before it grows there: a resize without
+/// it fails the runtime's exemption check.
+fn top_up(initializer: &AccountInfo, account: &AccountInfo, system_program: &AccountInfo, size: usize) -> ProgramResult {
+    let required = pda::min_balance(size);
+    let held = account.lamports();
+    if held < required {
+        invoke(
+            &system_instruction::transfer(initializer.address(), account.address(), required - held),
+            &[initializer.clone(), account.clone(), system_program.clone()],
+        )?;
+    }
+    Ok(())
 }
