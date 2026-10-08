@@ -118,6 +118,7 @@ const ODD_COVER: Cover = every(2, 1);
 const EVEN_COVER: Cover = every(2, 2);
 const COLUMN_COVERS: [Cover; 3] = [every(3, 1), every(3, 2), every(3, 3)];
 
+#[cfg(test)]
 fn is_red(n: u8) -> bool {
     RED_COVER & (1 << n) != 0
 }
@@ -209,6 +210,94 @@ pub fn worst_case(wagers: &[Wager]) -> Option<u64> {
 /// Everything a layout stakes.
 pub fn stake(wagers: &[Wager]) -> Option<u64> {
     wagers.iter().try_fold(0u64, |sum, w| sum.checked_add(w.amount))
+}
+
+// ── wasm ───────────────────────────────────────────────────────────────────────────────────
+
+/// The size of one bet in the buffer: `kind`, `a`, `b`, then the amount as a little-endian u64 —
+/// the same eleven bytes `PlaceBet` is on the wire.
+pub const BET_BYTES: usize = 11;
+
+/// Shared in/out buffer — no allocator here, so the host writes and reads the result in place.
+///
+/// In:  the 32-byte seed; the pocket to price (`NO_POCKET` to land it from the seed); the number
+///      of bets; then up to `MAX_BETS` bets of `BET_BYTES` each.
+/// Out: (`layout_buffer`) the pocket at 32, then from 0 the payout there, the stake and the worst
+///      case, each a little-endian u64. The seed is overwritten; the layout is left as it was.
+pub const BUF_LEN: usize = 32 + 1 + 1 + MAX_BETS * BET_BYTES;
+
+/// In the buffer's pocket byte: no pocket given, land one from the seed.
+pub const NO_POCKET: u8 = u8::MAX;
+
+/// Reads a layout the way the wasm buffer holds it: a count, then that many bets.
+pub fn read_layout(bytes: &[u8]) -> Option<([Wager; MAX_BETS], usize)> {
+    let count = *bytes.first()? as usize;
+    if count > MAX_BETS {
+        return None;
+    }
+    let mut wagers = [Wager::default(); MAX_BETS];
+    for (i, w) in wagers.iter_mut().take(count).enumerate() {
+        let b = bytes.get(1 + i * BET_BYTES..1 + (i + 1) * BET_BYTES)?;
+        let mut amount = [0u8; 8];
+        amount.copy_from_slice(&b[3..11]);
+        *w = Wager { kind: b[0], a: b[1], b: b[2], amount: u64::from_le_bytes(amount) };
+    }
+    Some((wagers, count))
+}
+
+// Leaves the ABI out under `no-abi`: its unmangled names are the same in every engine, and a Rust
+// wasm binary that links several engines as libraries would carry each of them twice.
+#[cfg(all(target_arch = "wasm32", not(feature = "no-abi")))]
+mod wasm_abi {
+    use super::*;
+
+    static mut BUF: [u8; BUF_LEN] = [0; BUF_LEN];
+
+    #[no_mangle]
+    pub extern "C" fn buffer() -> *mut u8 {
+        core::ptr::addr_of_mut!(BUF) as *mut u8
+    }
+
+    #[no_mangle]
+    pub extern "C" fn buffer_len() -> i32 {
+        BUF_LEN as i32
+    }
+
+    /// The pocket the seed in the buffer lands on. Nothing is written back.
+    #[no_mangle]
+    pub extern "C" fn spin_buffer() -> i32 {
+        let buf = unsafe { &*core::ptr::addr_of!(BUF) };
+        let mut seed = [0u8; 32];
+        seed.copy_from_slice(&buf[..32]);
+        spin(&seed) as i32
+    }
+
+    /// Prices the layout in the buffer at its pocket, landing one from the seed if none is
+    /// given: 0, with the results written as `BUF_LEN` says, or -1 for a layout with a spot that
+    /// is not on the table, a pocket past 36, or a sum too large to count.
+    #[no_mangle]
+    pub extern "C" fn layout_buffer() -> i32 {
+        let buf = unsafe { &mut *core::ptr::addr_of_mut!(BUF) };
+        let Some((wagers, count)) = read_layout(&buf[33..]) else { return -1 };
+        let wagers = &wagers[..count];
+        let pocket = match buf[32] {
+            NO_POCKET => {
+                let mut seed = [0u8; 32];
+                seed.copy_from_slice(&buf[..32]);
+                spin(&seed)
+            }
+            n if n < POCKETS => n,
+            _ => return -1,
+        };
+        let (Some(paid), Some(staked), Some(worst)) = (payout(wagers, pocket), stake(wagers), worst_case(wagers)) else {
+            return -1;
+        };
+        buf[32] = pocket;
+        buf[..8].copy_from_slice(&paid.to_le_bytes());
+        buf[8..16].copy_from_slice(&staked.to_le_bytes());
+        buf[16..24].copy_from_slice(&worst.to_le_bytes());
+        0
+    }
 }
 
 #[cfg(test)]
@@ -394,7 +483,18 @@ mod tests {
             seen[spin(&seed) as usize] += 1;
         }
         assert!(seen.iter().all(|&c| c > 400 && c < 700), "{seen:?}");
-        // Pinned: the program and every client must land the same pocket from the same seed.
-        assert_eq!(spin(&[0x5a; 32]), spin(&[0x5a; 32]));
+    }
+
+    #[test]
+    fn fixed_seeds_land_on_fixed_pockets() {
+        // Pinned: the program and every client must land the same pocket from the same seed, and
+        // a change to the draw must show up here, not on a live table. `tests/vectors.rs` pins
+        // sixty-four more, against the file clients use.
+        for (byte, pocket) in [(0x00u8, 9u8), (0x5a, 28), (0xa5, 14), (0xff, 25), (0x01, 16), (0x42, 8)] {
+            assert_eq!(spin(&[byte; 32]), pocket, "[{byte:#04x}; 32]");
+        }
+        let mut seed = [0u8; 32];
+        seed[..4].copy_from_slice(&7u32.to_le_bytes());
+        assert_eq!(spin(&seed), 9);
     }
 }
