@@ -98,6 +98,35 @@ after the counters so no reader's offsets move.
 
 ## Considered and kept
 
+### The floor's trailer and publish — added, and what it may cost
+
+The spin now ends in casino-core's `observe::Observable` trailer (616 bytes in all), which the
+casino floor reads to seat players at roulette without linking it, and the ball's callback may
+have the house schedule the floor's `Publish` (README, **The floor's view**). No payment reads the
+trailer, and the floor trusts it only because the game owns the account it sits in. What was
+weighed:
+
+- **Who may make the house schedule a publish.** Any player, by naming a floor-owned account
+  after their settle: one one-shot task per bet, each bet a settled stake. The floor's `Publish`
+  does nothing unless that player sits at that station (its link), so a stranger's station shows
+  nothing. Kept: bounded by bets, and the task is the house's cheapest call.
+- **What the house signs for.** Only a schedule whose one instruction is the floor's `Publish`
+  for this spin, built by casino-core from the spin's own trailer and user; the callback signs for
+  the house only when its trailing accounts are exactly `constants::HOUSE` (pinned to its
+  derivation by a unit test), the Magic context and the Magic program, and otherwise lands the
+  ball and schedules nothing (`a_ball_is_published_only_when_watched_and_handed_the_house`).
+- **A publish that cannot be scheduled.** A CPI failure cannot be caught, so if the Magic program
+  refused the schedule, a watched spin's callback would fail with it and the ball would not land
+  until it could. It fails only where the reveal's own VRF request would (the house unable to pay
+  on the rollup); the floor not knowing `Publish` yet fails the task when it fires, not the
+  callback. Kept, noted: an operator watching the house's rollup balance covers both.
+- **The trailer over the body.** `resolve_bet` writes the trailer only once the account is exactly
+  616 bytes, after any resize, and refuses otherwise; every other writer goes through
+  `Spin::observable`, which finds no trailer at any other size. A 480-byte spin from before the
+  trailer still reveals and collects, and gets its trailer with its next bet.
+- **Privacy.** The trailer sits in the private spin, so its generation is seen only by the
+  player, the vault and the floor; the station address it names is public anyway.
+
 ### The layout is checked twice per bet — kept
 
 `request_bet` prices the receipt from `layout::check`; `resolve_bet` runs it again against the
@@ -144,6 +173,9 @@ the player is paid exactly what the layout won, once.
 | Only the ops key signs an admin instruction. | `constants.rs` (`OPS_ONLY`) |
 | A spin's head never moves, so any older spin still refuses a live bet and carries its generation. | `state/spin.rs` (`Head`, offset asserts) |
 | The wire numbers never move. | `tests/layout.rs` |
+| The floor's trailer is always the spin's last 136 bytes, and never written over its body or terms. | `resolve_bet.rs` (size check after the resize), `Spin::observable` |
+| A bet is watched only by the floor station its own settle named, and only for that bet. | `resolve_bet.rs` (`observe::observer_from`); `a_bet_is_watched_only_by_the_floor_station_its_settle_names` |
+| The house signs only for the floor's publish of the spin whose ball just landed. | `callback_reveal.rs` (`HOUSE`, `observe::can_publish`), casino-core `observe::schedule_publish` |
 | Every program roulette calls is a constant. | casino-core `vault.rs`, `vrf.rs`, `magicblock.rs`, `receipt.rs`, `permission.rs` |
 
 ---
@@ -154,5 +186,6 @@ The vault beyond its receipt/settle contract, the VRF oracle's unpredictability 
 identity-to-callback binding, the ACL and delegation programs, and the enclave — all trusted as
 documented. The Magic program's ephemeral create and resize and the ACL program's updates are run
 in `tests/callbacks.rs` against stand-ins that do to the accounts what the real ones do; the
-resize itself (on a spin left at another size, which no deployed spin is) and the analytics
-permission rewrite against a delegated account have not run against the real programs.
+resize itself (every deployed spin needs one, from 480 to 616 bytes), the publish's task
+schedule, and the analytics permission rewrite against a delegated account have not run against
+the real programs. The floor's side of a publish is casino-program's.
