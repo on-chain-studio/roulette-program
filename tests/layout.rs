@@ -112,6 +112,21 @@ fn a_table_must_be_able_to_take_and_pay_its_own_bets() {
 }
 
 #[test]
+fn a_spin_ends_in_the_floor_s_trailer() {
+    // `[Spin][terms][trailer]`. The floor reads the last 136 bytes of any game's play account, so
+    // the trailer is always last; a spin from before it (480 bytes) is brought to 616 by its next
+    // bet, and every reader of the body and the terms takes either.
+    use roulette::state::spin::{Spin, NO_NUMBER};
+    assert_eq!((Spin::SIZE, Spin::WITH_TERMS, Spin::OBSERVED_SIZE), (408, 480, 616));
+    assert_eq!(Spin::OBSERVED_SIZE - Spin::WITH_TERMS, casino_core::observe::SIZE);
+    // Roulette's result, as the floor shows it: the seed, then the pocket.
+    let shown = Spin::shown(&[3; 32], 17);
+    assert_eq!((&shown[..32], shown[32]), (&[3u8; 32][..], 17));
+    assert!(shown[33..].iter().all(|b| *b == 0));
+    assert_eq!(Spin::shown(&[0; 32], NO_NUMBER)[32], 255, "no ball yet");
+}
+
+#[test]
 fn the_wire_discriminators_never_move() {
     // The little-endian u64 an instruction starts with. These are the numbers every client is
     // built against, and the settle and VRF callbacks are registered with — `request_bet` and

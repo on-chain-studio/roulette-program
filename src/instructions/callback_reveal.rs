@@ -1,13 +1,19 @@
 use borsh::{BorshDeserialize, BorshSerialize};
 use casino_core::chain::*;
-use casino_core::{pda, vrf, CoreError};
+use casino_core::{observe, pda, vrf, CoreError};
 
+use crate::constants::{HOUSE, HOUSE_BUMP};
 use crate::state::spin::{Spin, SpinStatus};
 
 /// The VRF oracle's answer: 32 bytes of randomness signed by the VRF identity scoped to this
 /// program, and the pocket the ball lands in. There is no decision between the ball and the
 /// payout, so the pocket is written here; the seed is kept so anyone can re-derive it.
-/// Accounts: [vrf_identity (signer), spin]
+///
+/// The seed and the pocket are also the floor's result. If a station watches this bet,
+/// `RequestReveal` named the house, the Magic context and the Magic program after the spin, and
+/// with them the house schedules the floor's publish. A callback without them — requested before
+/// a station sat down, or before this program knew how — just lands the ball.
+/// Accounts: [vrf_identity (signer), spin, house?, magic_context?, magic_program?]
 #[derive(BorshDeserialize, BorshSerialize)]
 pub struct CallbackReveal {
     pub randomness: [u8; 32],
@@ -21,6 +27,7 @@ impl CallbackReveal {
         &self,
         vrf_identity: &AccountInfo,
         spin_account: &AccountInfo,
+        rest: &[AccountInfo],
     ) -> ProgramResult {
         let program_id = &crate::ID;
 
@@ -39,6 +46,24 @@ impl CallbackReveal {
         spin.number = roulette_engine::spin(&self.randomness);
         spin.status = SpinStatus::Rolled as u64;
 
-        Ok(())
+        let Some(mut trailer) = Spin::observable(spin_account) else { return Ok(()) };
+        trailer.status = observe::RESULT;
+        trailer.round = 0;
+        trailer.result = Spin::shown(&spin.seed, spin.number);
+        trailer.write(spin_account)?;
+
+        if trailer.observer == [0; 32] {
+            return Ok(());
+        }
+        // The accounts came from this program's own request, but the house still has to be the
+        // house: it pays for the publish and signs for it. Anything else is a callback that
+        // cannot publish, and the ball has landed all the same.
+        if !observe::can_publish(&HOUSE, rest) {
+            return Ok(());
+        }
+        observe::schedule_publish(
+            program_id, &rest[0], &[b"house", &[HOUSE_BUMP]], &rest[1], &rest[2],
+            spin_account, &trailer.observer, &spin.user,
+        )
     }
 }

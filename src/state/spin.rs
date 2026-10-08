@@ -1,5 +1,6 @@
 use bytemuck::{Pod, Zeroable};
 use casino_core::chain::*;
+use casino_core::observe::{self, Observable};
 use roulette_engine::{Wager, MAX_BETS};
 
 use crate::state::config::TableConfig;
@@ -44,7 +45,8 @@ impl Bet {
 ///
 /// Carries its own `terms`, copied from the shelf at purchase, so a re-tuned table cannot rewrite
 /// a bet someone already owns. Private on the rollup: its permission names the player, so nobody
-/// else can read a layout or a result.
+/// else can read a layout or a result. After the terms, last, comes the casino floor's
+/// [`Observable`] trailer: `[Spin][terms][trailer]`.
 ///
 /// The fields up to `generation` are the [`Head`]: no layout change may move them, because the
 /// next bet reads them off whatever layout the account was left at. Everything after may change,
@@ -105,6 +107,11 @@ impl Spin {
     /// `resolve_bet` brings an account left at another layout back to.
     pub const WITH_TERMS: usize = Self::SIZE + size_of::<TableConfig>();
 
+    /// With the floor's trailer after the terms: the size every spin is created at now, and the
+    /// size `resolve_bet` brings an account left at any other back to. A spin at `WITH_TERMS` is
+    /// this layout from before the trailer: the same body and terms, with nothing after them.
+    pub const OBSERVED_SIZE: usize = Self::WITH_TERMS + observe::SIZE;
+
     pub fn wagers(&self) -> impl Iterator<Item = Wager> + '_ {
         self.bets[..(self.count as usize).min(MAX_BETS)].iter().map(Bet::wager)
     }
@@ -156,6 +163,31 @@ impl Spin {
         bytemuck::try_from_bytes::<TableConfig>(&data[Self::SIZE..Self::WITH_TERMS])
             .map_err(|_| ProgramError::InvalidAccountData)
             .map(|r| unsafe { &*(r as *const TableConfig) })
+    }
+
+    /// What the floor shows of a ball: the seed it landed by, then the pocket (`NO_NUMBER` for
+    /// none yet).
+    pub fn shown(seed: &[u8; 32], number: u8) -> [u8; 64] {
+        let mut result = [0; 64];
+        result[..32].copy_from_slice(seed);
+        result[32] = number;
+        result
+    }
+
+    /// The floor's view of this spin, on a spin that has one: a spin last bet on before the
+    /// trailer existed gets it with its next bet, and until then there is nothing to show.
+    pub fn observable(account: &AccountInfo) -> Option<Observable> {
+        if account.data_len() != Self::OBSERVED_SIZE { return None; }
+        Observable::read_account(account)
+    }
+
+    /// Moves the trailer to `status`, keeping its observer and its last result. Nothing to do on
+    /// a spin without one.
+    pub fn observe(account: &AccountInfo, status: u8) -> ProgramResult {
+        match Self::observable(account) {
+            Some(trailer) => Observable { status, ..trailer }.write(account),
+            None => Ok(()),
+        }
     }
 
     pub fn write_terms(account: &AccountInfo, terms: &TableConfig) -> ProgramResult {

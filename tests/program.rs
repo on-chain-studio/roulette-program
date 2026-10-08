@@ -105,7 +105,9 @@ impl Player {
         Self { user, session: Pubkey::new_unique(), spin: pda(&[b"spin", user.as_ref()]) }
     }
 
-    /// A spin carrying a red bet and a straight-up on 17, at `status` for bet `generation`.
+    /// A spin carrying a red bet and a straight-up on 17, at `status` for bet `generation`, at the
+    /// size from before the floor's trailer — a reveal must still land on one. `callbacks.rs`
+    /// runs the trailer.
     fn spin_account(&self, status: SpinStatus, generation: u64) -> Account {
         let mut s = Spin::zeroed();
         s.discriminator = spin::DISCRIMINATOR;

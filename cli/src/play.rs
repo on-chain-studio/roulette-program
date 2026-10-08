@@ -59,10 +59,11 @@ impl Round<'_, '_> {
             Treasury::house::<Roulette>().ledger, MAGIC_CONTEXT, RequestBet { table_id: table, bets: bets.clone() },
         ))?;
         // The spin's permission rides along: the settle callback makes the spin private to the
-        // wallet the moment it carries a layout.
+        // wallet the moment it carries a layout. No floor station follows it: this player is not
+        // seated, so the bet clears any observer an earlier one left.
         let resolve = built(generated::Roulette::resolve_bet_instruction(
             self.player.receipt(), vault::authority(), config(), house(), spin_of(&user), EPHEMERAL_VAULT, MAGIC_PROGRAM,
-            analytics(), permission::address(&spin_of(&user)), PERMISSION_PROGRAM,
+            analytics(), permission::address(&spin_of(&user)), PERMISSION_PROGRAM, [],
             ResolveBet { human: user, table_id: table, consenter: session, bets },
         ))?;
         self.player.play(&self.at, &[request, self.player.settle::<Roulette>(resolve)]).await?;

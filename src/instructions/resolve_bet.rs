@@ -2,6 +2,7 @@ use borsh::{BorshDeserialize, BorshSerialize};
 use casino_core::chain::*;
 use casino_core::magicblock::{create_ephemeral_account, resize_ephemeral_account, EPHEMERAL_VAULT_ID, MEMBER_READ};
 use casino_core::ids::SOL_MINT;
+use casino_core::observe::{self, Observable};
 use casino_core::permission;
 use casino_core::{pda, receipt, CoreError};
 use roulette_engine::MAX_BETS;
@@ -15,8 +16,12 @@ use crate::utils::layout;
 
 /// Turns a settled stake into a spin waiting for its ball. The seed comes later via
 /// `RequestReveal`, so a failed VRF request cannot unwind a bet that is already paid for.
+///
+/// A player seated at a casino floor station names it as one more account after these (the vault
+/// forwards a settle's trailing accounts); it becomes the spin's observer for this bet alone, so
+/// the ball's callback can tell the floor where it landed. A bet without one clears it.
 /// Accounts: [receipt, vault_authority (signer), config, house, spin, ephemeral_vault,
-///            magic_program, analytics, spin_permission, permission_program]
+///            magic_program, analytics, spin_permission, permission_program, station?]
 #[derive(BorshDeserialize, BorshSerialize)]
 pub struct ResolveBet {
     pub human:     Pubkey,
@@ -43,6 +48,7 @@ impl ResolveBet {
         analytics_account: &AccountInfo,
         spin_permission: &AccountInfo,
         permission_program: &AccountInfo,
+        rest: &[AccountInfo],
     ) -> ProgramResult {
         let program_id = &crate::ID;
 
@@ -74,9 +80,10 @@ impl ResolveBet {
             if previous.status != SpinStatus::Collected as u64 {
                 return Err(CoreError::AlreadyInitialized.into());
             }
-            // The last result carries over from a spin at this layout; an older one starts blank.
+            // The last result carries over from a spin at this layout, with its trailer or from
+            // before it; any other starts blank.
             let (number, seed) = match Spin::load(spin_account) {
-                Ok(s) if spin_account.data_len() == Spin::WITH_TERMS => (s.number, s.seed),
+                Ok(s) if matches!(spin_account.data_len(), Spin::WITH_TERMS | Spin::OBSERVED_SIZE) => (s.number, s.seed),
                 _ => (NO_NUMBER, [0; 32]),
             };
             (previous.generation.checked_add(1).ok_or(ProgramError::ArithmeticOverflow)?, number, seed)
@@ -88,17 +95,22 @@ impl ResolveBet {
         if spin_account.data_len() == 0 {
             create_ephemeral_account(
                 house, spin_account, ephemeral_vault, magic_program,
-                Spin::WITH_TERMS as u32,
+                Spin::OBSERVED_SIZE as u32,
                 &[&[b"house", &[house_bump]], &[b"spin", self.human.as_ref(), &[spin_bump]]],
             )?;
-        } else if spin_account.data_len() != Spin::WITH_TERMS {
-            // Left at another layout: brought to this one in place, so its address, and the
-            // permission keyed to it, stay. The house sponsors the difference, as it did the rent.
+        } else if spin_account.data_len() != Spin::OBSERVED_SIZE {
+            // Left at another layout — before the trailer, say: brought to this one in place, so
+            // its address, and the permission keyed to it, stay. The house sponsors the
+            // difference, as it did the rent.
             resize_ephemeral_account(
                 house, spin_account, ephemeral_vault, magic_program,
-                Spin::WITH_TERMS as u32,
+                Spin::OBSERVED_SIZE as u32,
                 &[&[b"house", &[house_bump]]],
             )?;
+        }
+        // The trailer is written over the last bytes, whatever they are: never over a body.
+        if spin_account.data_len() != Spin::OBSERVED_SIZE {
+            return Err(ProgramError::InvalidAccountData);
         }
 
         {
@@ -122,6 +134,17 @@ impl ResolveBet {
             }
         }
         Spin::write_terms(spin_account, &terms)?;
+        // What the floor was last shown stays on show until this bet's ball lands over it.
+        Observable {
+            status: observe::PENDING,
+            generation,
+            round: 0,
+            config_id: self.table_id,
+            observer: observe::observer_from(rest),
+            result: Spin::shown(&seed, number),
+            ..Observable::new(observe::KIND_ROULETTE)
+        }
+        .write(spin_account)?;
 
         permission::upgrade_ephemeral(
             program_id, permission_program, spin_account, &[b"spin", self.human.as_ref(), &[spin_bump]],

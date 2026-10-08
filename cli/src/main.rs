@@ -381,6 +381,15 @@ async fn main() -> Result<()> {
             let number = if s.number == NO_NUMBER { "–".to_string() } else { s.number.to_string() };
             println!("spin {}  of {}", spin_of(&user), Pubkey::new_from_array(s.user));
             println!("  table {}  status {status}  bet {}  stake {} SOL  {} bets  ball {number}", s.table_id, s.generation, sol(s.stake), s.count);
+            // The casino floor's view, on a spin bet on since the trailer.
+            match casino_core::observe::Observable::read(&account.data) {
+                Some(t) => {
+                    let shown = ["idle", "pending", "result", "settled"].get(t.status as usize).copied().unwrap_or("?");
+                    let observer = if t.observer == [0; 32] { "nobody".to_string() } else { Pubkey::new_from_array(t.observer).to_string() };
+                    println!("  floor {shown}  bet {}  table {}  watched by {observer}", t.generation, t.config_id);
+                }
+                None => println!("  floor –  (no trailer yet: the next bet adds it)"),
+            }
             Ok(())
         }
         Command::CloseSpin { player } => {

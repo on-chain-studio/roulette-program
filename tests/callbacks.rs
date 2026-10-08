@@ -1,17 +1,19 @@
 //! The money callbacks, run. `resolve_bet` and `resolve_collect` are what the vault calls back
 //! once a receipt has settled — the stake taken, the payout paid — so what they write is what the
 //! player owns and what the books say. With them, the two instructions that repair a permission
-//! in place, since they call the same programs. They load `target/deploy/roulette.so`, so they need
+//! in place, since they call the same programs, and the casino floor's view of a spin — the
+//! trailer every callback moves along, and the publish the ball's callback schedules. They load `target/deploy/roulette.so`, so they need
 //! `cargo build-sbf` first, and are ignored otherwise:
 //!
 //!     cargo build-sbf && cargo test --test callbacks -- --ignored
 //!
-//! The MagicBlock programs a callback calls into are not here, so three stand-ins take their
+//! The MagicBlock programs a callback calls into are not here, so four stand-ins take their
 //! addresses: a Magic program that creates an ephemeral account the way the rollup does (sized,
-//! and handed to the calling program), an ACL program that writes the member list it is given, and
-//! a vault that takes any receipt. Each records what it was asked, so a test can say which call a
+//! and handed to the calling program), an ACL program that writes the member list it is given, a
+//! vault that takes any receipt, and a VRF program that takes any request. Each records what it was asked, so a test can say which call a
 //! callback made and with what. A resize is recorded but not performed: only the real Magic
-//! program may change the size of an account another program owns.
+//! program may change the size of an account another program owns. A task scheduled with the
+//! Magic program is recorded, not run.
 //!
 //! Compute is printed with `--nocapture`; the README keeps the numbers.
 
@@ -19,6 +21,7 @@ use std::cell::RefCell;
 
 use bytemuck::Zeroable;
 use casino_core::analytics::PayoutRow;
+use casino_core::observe::{self, Observable};
 use casino_core::shelf::Header;
 use mollusk_svm::program::{create_keyed_account_for_builtin_program, Builtin};
 use mollusk_svm::Mollusk;
@@ -71,6 +74,18 @@ fn acl() -> Pubkey {
 
 fn vault() -> Pubkey {
     fixed(casino_core::ids::VAULT_PROGRAM)
+}
+
+fn vrf() -> Pubkey {
+    fixed(casino_core::ids::VRF_PROGRAM)
+}
+
+fn floor() -> Pubkey {
+    fixed(casino_core::ids::FLOOR)
+}
+
+fn magic_context() -> Pubkey {
+    fixed(casino_core::magicblock::MAGIC_CONTEXT_ID)
 }
 
 // ── the stand-ins ──────────────────────────────────────────────────────────────────────────
@@ -153,13 +168,21 @@ declare_process_instruction!(FakeVault, STAND_IN_CU, |invoke_context| {
     Ok(())
 });
 
+// The VRF program: any request is taken; the oracle's answer is a separate instruction.
+declare_process_instruction!(FakeVrf, STAND_IN_CU, |invoke_context| {
+    let context = invoke_context.transaction_context.get_current_instruction_context()?;
+    record(vrf(), context.get_instruction_data());
+    Ok(())
+});
+
 fn mollusk() -> Mollusk {
     forget_calls();
     let mut m = Mollusk::new(&program(), "roulette");
-    let fakes: [(Pubkey, &'static str, BuiltinFunctionRegisterer); 3] = [
+    let fakes: [(Pubkey, &'static str, BuiltinFunctionRegisterer); 4] = [
         (magic(), "fake_magic", FakeMagic::register),
         (acl(), "fake_acl", FakeAcl::register),
         (vault(), "fake_vault", FakeVault::register),
+        (vrf(), "fake_vrf", FakeVrf::register),
     ];
     for (program_id, name, register_fn) in fakes {
         m.program_cache.add_builtin(Builtin { program_id, name, register_fn });
@@ -271,8 +294,34 @@ impl Player {
         permission(&self.spin, &[(0, program()), (read, vault()), (read, self.user), (read, fixed(PRIVATE_CASINO))])
     }
 
-    /// A spin at `status` for bet `generation`, last landed on 17 by `[4; 32]`, at table 1's terms.
+    /// A spin at `status` for bet `generation`, last landed on 17 by `[4; 32]`, at table 1's terms,
+    /// with the floor's trailer saying the same and watched by nobody.
     fn spin_account(&self, status: SpinStatus, generation: u64) -> Account {
+        self.watched_spin(status, generation, [0; 32])
+    }
+
+    /// The same, watched by `observer`.
+    fn watched_spin(&self, status: SpinStatus, generation: u64, observer: [u8; 32]) -> Account {
+        let mut account = self.spin_before_the_trailer(status, generation);
+        let shown = match status {
+            SpinStatus::Bought | SpinStatus::Requested => observe::PENDING,
+            SpinStatus::Rolled => observe::RESULT,
+            SpinStatus::Collected => observe::SETTLED,
+        };
+        let trailer = Observable {
+            status: shown,
+            generation,
+            config_id: 1,
+            observer,
+            result: Spin::shown(&[4; 32], 17),
+            ..Observable::new(observe::KIND_ROULETTE)
+        };
+        account.data.extend_from_slice(bytemuck::bytes_of(&trailer));
+        account
+    }
+
+    /// The same spin as a bet placed before the trailer left it: the body and the terms, no more.
+    fn spin_before_the_trailer(&self, status: SpinStatus, generation: u64) -> Account {
         let mut s = Spin::zeroed();
         s.discriminator = spin::DISCRIMINATOR;
         s.version = spin::VERSION;
@@ -302,6 +351,11 @@ impl Player {
         let s = *bytemuck::from_bytes::<Spin>(&account.data[..Spin::SIZE]);
         let terms = *bytemuck::from_bytes::<TableConfig>(&account.data[Spin::SIZE..Spin::WITH_TERMS]);
         (s, terms, account.data.len())
+    }
+
+    fn trailer_after(&self, accounts: &[(Pubkey, Account)]) -> Option<Observable> {
+        let (_, account) = accounts.iter().find(|(k, _)| *k == self.spin).unwrap();
+        Observable::read(&account.data)
     }
 
     fn permission_after(&self, accounts: &[(Pubkey, Account)]) -> Vec<(u8, Pubkey)> {
@@ -390,10 +444,10 @@ fn the_first_settled_stake_creates_a_private_spin_carrying_the_layout_and_its_te
     let created = calls_to(magic());
     assert_eq!(created.len(), 1, "one create, nothing else");
     assert_eq!(created[0][..4], 12u32.to_le_bytes());
-    assert_eq!(created[0][4..8], (Spin::WITH_TERMS as u32).to_le_bytes(), "created at the full size, terms included");
+    assert_eq!(created[0][4..8], (Spin::OBSERVED_SIZE as u32).to_le_bytes(), "created at the full size, terms and trailer included");
 
     let (s, terms, size) = player.spin_after(&result.resulting_accounts);
-    assert_eq!(size, Spin::WITH_TERMS);
+    assert_eq!(size, Spin::OBSERVED_SIZE);
     assert_eq!((s.discriminator, s.version), (spin::DISCRIMINATOR, spin::VERSION));
     assert_eq!(s.user, player.user.to_bytes());
     assert_eq!(s.consenter, player.session.to_bytes());
@@ -406,6 +460,17 @@ fn the_first_settled_stake_creates_a_private_spin_carrying_the_layout_and_its_te
     assert_eq!(stored, layout().iter().map(PlaceBet::wager).collect::<Vec<_>>());
     assert!(s.bets[3..].iter().all(|b| *b == Bet::zeroed()), "nothing past the layout");
     assert_eq!(terms, table().build_for_test(), "the table's terms, stamped at purchase");
+    assert_eq!(
+        player.trailer_after(&result.resulting_accounts),
+        Some(Observable {
+            status: observe::PENDING,
+            generation: 1,
+            config_id: 0,
+            result: Spin::shown(&[0; 32], NO_NUMBER),
+            ..Observable::new(observe::KIND_ROULETTE)
+        }),
+        "paid, no ball, and nobody watching"
+    );
 
     // Private from birth: the player, the vault and the floor read it; nobody else.
     let read = casino_core::magicblock::MEMBER_READ;
@@ -457,6 +522,10 @@ fn a_collected_spin_takes_the_next_bet_one_generation_on() {
     assert_eq!((s.number, s.seed), (17, [4; 32]), "the last result stays readable until this ball lands");
     assert_eq!(s.count, 3);
     assert_eq!(terms, table().build_for_test(), "table 0's terms replace table 1's");
+    let trailer = player.trailer_after(&result.resulting_accounts).unwrap();
+    assert_eq!((trailer.kind, trailer.status), (observe::KIND_ROULETTE, observe::PENDING));
+    assert_eq!((trailer.generation, trailer.round, trailer.config_id), (4, 0, 0));
+    assert_eq!(trailer.result, Spin::shown(&[4; 32], 17), "the floor keeps showing the last ball too");
     println!("resolve_bet, reusing the spin, 3 bets: {} CU", result.compute_units_consumed);
 
     let ix = resolve_bet(&player, 0, widest(), true);
@@ -487,24 +556,319 @@ fn the_next_bet_adds_whoever_the_program_names_now_to_the_spin_s_permission() {
     );
 }
 
+/// The account as the Magic program leaves it after a resize to `size`: the same bytes, then zeros.
+fn resized(mut account: Account, size: usize) -> Account {
+    account.data.resize(size, 0);
+    account
+}
+
 #[test]
 #[ignore = "needs cargo build-sbf"]
 fn a_spin_left_at_another_layout_is_resized_in_place() {
-    // What a future layout change relies on: the head carries the generation over, and the
-    // account is brought to this layout's size through the Magic program, not closed.
+    // What a layout change relies on: the account is brought to this layout's size through the
+    // Magic program, not closed, and the head carries the generation over.
     let player = Player::new();
     let mut longer = player.spin_account(SpinStatus::Collected, 8);
     longer.data.extend_from_slice(&[0xEE; 16]);
     let ix = resolve_bet(&player, 0, layout(), true);
-    let result = mollusk().process_instruction(&ix, &bet_accounts(&ix, longer, player.full_permission(), books(false)));
+    let result = mollusk().process_instruction(&ix, &bet_accounts(&ix, longer.clone(), player.full_permission(), books(false)));
+    let asked = calls_to(magic());
+    assert_eq!(asked.len(), 1);
+    assert_eq!(asked[0][..4], 13u32.to_le_bytes());
+    assert_eq!(asked[0][4..8], (Spin::OBSERVED_SIZE as u32).to_le_bytes());
+    // The stand-in cannot resize an account it does not own; a spin left at the wrong size after
+    // the resize is refused rather than written over, trailer and all.
+    assert_eq!(result.raw_result, Err(InstructionError::InvalidAccountData));
+
+    // At this layout's size, any older bytes after the head are written over, and an older
+    // layout's result is not carried over.
+    let mut other = resized(longer, Spin::OBSERVED_SIZE);
+    other.data[8..16].copy_from_slice(&(spin::VERSION + 1).to_le_bytes());
+    let result = mollusk().process_instruction(&ix, &bet_accounts(&ix, other, player.full_permission(), books(false)));
     assert_eq!(result.raw_result, Ok(()));
-    let resized = calls_to(magic());
-    assert_eq!(resized.len(), 1);
-    assert_eq!(resized[0][..4], 13u32.to_le_bytes());
-    assert_eq!(resized[0][4..8], (Spin::WITH_TERMS as u32).to_le_bytes());
     let (s, _, _) = player.spin_after(&result.resulting_accounts);
-    assert_eq!(s.generation, 9);
-    assert_eq!((s.number, s.seed), (NO_NUMBER, [0; 32]), "an older layout's result is not carried over");
+    assert_eq!((s.version, s.generation), (spin::VERSION, 9));
+    assert_eq!((s.number, s.seed), (NO_NUMBER, [0; 32]));
+    assert_eq!(player.trailer_after(&result.resulting_accounts).unwrap().result, Spin::shown(&[0; 32], NO_NUMBER));
+}
+
+#[test]
+#[ignore = "needs cargo build-sbf"]
+fn a_spin_from_before_the_trailer_gets_it_with_its_next_bet() {
+    // Every spin on devnet today: the body and the terms, nothing after. The next bet asks the
+    // Magic program for the trailer's room, and writes it once the account has it.
+    let player = Player::new();
+    let old = player.spin_before_the_trailer(SpinStatus::Collected, 8);
+    assert_eq!(old.data.len(), Spin::WITH_TERMS);
+    let ix = resolve_bet(&player, 0, layout(), true);
+    let result = mollusk().process_instruction(&ix, &bet_accounts(&ix, old.clone(), player.full_permission(), books(false)));
+    let asked = calls_to(magic());
+    assert_eq!(asked.len(), 1, "a resize in place, not a close and create");
+    assert_eq!(asked[0][..4], 13u32.to_le_bytes());
+    assert_eq!(asked[0][4..8], (Spin::OBSERVED_SIZE as u32).to_le_bytes());
+    assert_eq!(result.raw_result, Err(InstructionError::InvalidAccountData), "the stand-in does not resize");
+
+    // What the bet does with the room the real Magic program makes.
+    let result = mollusk().process_instruction(
+        &ix,
+        &bet_accounts(&ix, resized(old, Spin::OBSERVED_SIZE), player.full_permission(), books(false)),
+    );
+    assert_eq!(result.raw_result, Ok(()));
+    let (s, _, size) = player.spin_after(&result.resulting_accounts);
+    assert_eq!((size, s.generation, s.status), (Spin::OBSERVED_SIZE, 9, SpinStatus::Bought as u64));
+    assert_eq!((s.number, s.seed), (17, [4; 32]), "the same body, so the last ball carries over");
+    assert_eq!(
+        player.trailer_after(&result.resulting_accounts),
+        Some(Observable {
+            status: observe::PENDING,
+            generation: 9,
+            config_id: 0,
+            result: Spin::shown(&[4; 32], 17),
+            ..Observable::new(observe::KIND_ROULETTE)
+        })
+    );
+}
+
+// ── the floor's view ───────────────────────────────────────────────────────────────────────
+
+/// A casino floor station, as the floor owns one.
+fn station() -> Account {
+    Account { lamports: SOL, data: vec![6; 112], owner: floor(), executable: false, rent_epoch: 0 }
+}
+
+/// `instruction` with `extra` named after its own accounts, as a settle forwards a station.
+fn naming(mut instruction: Instruction, extra: &[(Pubkey, bool)]) -> Instruction {
+    instruction.accounts.extend(extra.iter().map(|(k, writable)| AccountMeta { pubkey: *k, is_signer: false, is_writable: *writable }));
+    instruction
+}
+
+#[test]
+#[ignore = "needs cargo build-sbf"]
+fn a_bet_is_watched_only_by_the_floor_station_its_settle_names() {
+    let player = Player::fixed();
+    let place = |spin: Account, extra: Option<(Pubkey, Account)>| {
+        let ix = resolve_bet(&player, 0, layout(), true);
+        let ix = naming(ix, &extra.iter().map(|(k, _)| (*k, false)).collect::<Vec<_>>());
+        let mut accounts = bet_accounts(&ix, spin, player.full_permission(), books(false));
+        accounts.extend(extra);
+        let result = mollusk().process_instruction(&ix, &accounts);
+        assert_eq!(result.raw_result, Ok(()));
+        (player.trailer_after(&result.resulting_accounts).unwrap().observer, result.compute_units_consumed)
+    };
+
+    let seat = Pubkey::new_unique();
+    let (observer, cu) = place(player.spin_account(SpinStatus::Collected, 3), Some((seat, station())));
+    assert_eq!(observer, seat.to_bytes(), "a floor station");
+    println!("resolve_bet, reusing the spin, 3 bets, watched: {cu} CU");
+
+    let not_the_floor = Account { owner: Pubkey::new_unique(), ..station() };
+    let empty = Account { data: vec![], ..station() };
+    for (what, account) in [("another program's account", not_the_floor), ("an empty floor account", empty), ("a wallet", wallet())] {
+        let (observer, _) = place(player.spin_account(SpinStatus::Collected, 3), Some((Pubkey::new_unique(), account)));
+        assert_eq!(observer, [0; 32], "{what} is no station");
+    }
+
+    // Per bet, not sticky: a bet without a station stops the floor watching, and another station
+    // takes over from the last.
+    let watched = player.watched_spin(SpinStatus::Collected, 3, [9; 32]);
+    assert_eq!(place(watched.clone(), None).0, [0; 32]);
+    let other = Pubkey::new_unique();
+    assert_eq!(place(watched, Some((other, station()))).0, other.to_bytes());
+}
+
+fn request_reveal(player: &Player) -> Instruction {
+    Instruction::new_with_bytes(
+        program(),
+        &18u64.to_le_bytes(),
+        vec![
+            AccountMeta::new_readonly(player.user, false),
+            AccountMeta::new(pda(&[b"house"]), false),
+            AccountMeta::new(player.spin, false),
+            AccountMeta::new_readonly(pda(&[b"identity"]), false),
+            AccountMeta::new(Pubkey::new_unique(), false),
+            AccountMeta::new_readonly(Pubkey::new_unique(), false),
+            AccountMeta::new_readonly(Pubkey::default(), false),
+            AccountMeta::new_readonly(vrf(), false),
+        ],
+    )
+}
+
+/// The accounts a VRF request asks its callback to be called with: (key, signer, writable).
+fn callback_accounts_of(request: &[u8]) -> Vec<(Pubkey, bool, bool)> {
+    // discriminator 8, caller seed 32, program 32, callback discriminator 4 + 8, then the metas.
+    let count = u32::from_le_bytes(request[84..88].try_into().unwrap()) as usize;
+    request[88..88 + count * 34].chunks_exact(34).map(|m| (key(m[..32].try_into().unwrap()), m[32] == 1, m[33] == 1)).collect()
+}
+
+#[test]
+#[ignore = "needs cargo build-sbf"]
+fn the_ball_s_callback_is_handed_the_house_only_when_a_station_watches() {
+    let player = Player::new();
+    let house = pda(&[b"house"]);
+    let ix = request_reveal(&player);
+    let ask = |spin: Account| {
+        let mut accounts: Vec<_> = ix.accounts.iter().map(|m| (m.pubkey, wallet())).collect();
+        accounts[1].1 = owned(vec![]);
+        accounts[2].1 = spin;
+        accounts[7].1 = builtin(vrf(), "fake_vrf");
+        let result = mollusk().process_instruction(&ix, &accounts);
+        assert_eq!(result.raw_result, Ok(()));
+        let requests = calls_to(vrf());
+        assert_eq!(requests.len(), 1);
+        callback_accounts_of(&requests[0])
+    };
+
+    assert_eq!(
+        ask(player.watched_spin(SpinStatus::Bought, 3, [9; 32])),
+        vec![(player.spin, false, true), (house, false, true), (magic_context(), false, true), (magic(), false, false)]
+    );
+    assert_eq!(ask(player.spin_account(SpinStatus::Bought, 3)), vec![(player.spin, false, true)], "nobody watching");
+    assert_eq!(
+        ask(player.spin_before_the_trailer(SpinStatus::Bought, 3)),
+        vec![(player.spin, false, true)],
+        "a spin without a trailer has nobody to tell"
+    );
+}
+
+/// The oracle's answer, signed by the program's scoped VRF identity, with `rest` after the spin.
+fn callback_reveal(player: &Player, randomness: [u8; 32], generation: u64, rest: &[(Pubkey, bool)]) -> Instruction {
+    let mut data = 19u64.to_le_bytes().to_vec();
+    data.extend_from_slice(&randomness);
+    data.extend_from_slice(&generation.to_le_bytes());
+    let identity = fixed(casino_core::vrf::scoped_identity(&roulette::ID));
+    naming(
+        Instruction::new_with_bytes(program(), &data, vec![AccountMeta::new_readonly(identity, true), AccountMeta::new(player.spin, false)]),
+        rest,
+    )
+}
+
+fn publish_metas() -> Vec<(Pubkey, bool)> {
+    vec![(pda(&[b"house"]), true), (magic_context(), true), (magic(), false)]
+}
+
+fn reveal_accounts(instruction: &Instruction, spin: Account) -> Vec<(Pubkey, Account)> {
+    instruction
+        .accounts
+        .iter()
+        .enumerate()
+        .map(|(i, m)| {
+            let account = match i {
+                1 => spin.clone(),
+                _ if m.pubkey == pda(&[b"house"]) => owned(vec![]),
+                _ if m.pubkey == magic() => builtin(magic(), "fake_magic"),
+                _ => wallet(),
+            };
+            (m.pubkey, account)
+        })
+        .collect()
+}
+
+/// A task the Magic program was asked to schedule: id, interval, iterations, and its one
+/// instruction's program, accounts (key, signer, writable) and data.
+struct Task {
+    id: u64,
+    interval: u64,
+    iterations: u64,
+    program: Pubkey,
+    accounts: Vec<(Pubkey, bool, bool)>,
+    data: Vec<u8>,
+}
+
+fn scheduled(call: &[u8]) -> Task {
+    let u64_at = |at: usize| u64::from_le_bytes(call[at..at + 8].try_into().unwrap());
+    assert_eq!(call[..4], 6u32.to_le_bytes(), "a schedule");
+    assert_eq!(u64_at(28), 1, "one instruction");
+    let program = key(call[36..68].try_into().unwrap());
+    let count = u64_at(68) as usize;
+    let accounts = call[76..76 + count * 34].chunks_exact(34).map(|m| (key(m[..32].try_into().unwrap()), m[32] == 1, m[33] == 1)).collect();
+    let data_at = 76 + count * 34;
+    let len = u64_at(data_at) as usize;
+    Task { id: u64_at(4), interval: u64_at(12), iterations: u64_at(20), program, accounts, data: call[data_at + 8..data_at + 8 + len].to_vec() }
+}
+
+#[test]
+#[ignore = "needs cargo build-sbf"]
+fn a_watched_ball_lands_on_the_trailer_and_schedules_the_floor_s_publish() {
+    let player = Player::fixed();
+    let seat = Pubkey::new_unique();
+    let randomness = [0x5a; 32];
+    let ix = callback_reveal(&player, randomness, 3, &publish_metas());
+    let result = mollusk().process_instruction(&ix, &reveal_accounts(&ix, player.watched_spin(SpinStatus::Requested, 3, seat.to_bytes())));
+    assert_eq!(result.raw_result, Ok(()));
+
+    let number = roulette_engine::spin(&randomness);
+    let (s, _, _) = player.spin_after(&result.resulting_accounts);
+    assert_eq!((s.number, s.status), (number, SpinStatus::Rolled as u64));
+    let trailer = player.trailer_after(&result.resulting_accounts).unwrap();
+    assert_eq!((trailer.status, trailer.round, trailer.generation), (observe::RESULT, 0, 3));
+    assert_eq!(trailer.result, Spin::shown(&randomness, number), "the seed, then the pocket");
+    assert_eq!(trailer.observer, seat.to_bytes(), "still watched, until the next bet says otherwise");
+
+    let calls = calls_to(magic());
+    assert_eq!(calls.len(), 1, "one schedule");
+    let task = scheduled(&calls[0]);
+    let (house, spin) = (core_key(&pda(&[b"house"])), core_key(&player.spin));
+    assert_eq!(task.id, observe::publish_id(&roulette::ID, &spin), "one task per spin: a newer result replaces a waiting publish");
+    assert_eq!((task.interval, task.iterations), (0, 1), "once, at once");
+    assert_eq!(task.program, floor());
+    assert_eq!(task.data, observe::PUBLISH.to_le_bytes());
+    assert_eq!(
+        task.accounts,
+        vec![
+            (fixed(observe::executor(&house)), true, false),
+            (seat, false, true),
+            (fixed(observe::link(&player.user.to_bytes())), false, false),
+            (player.spin, false, false),
+            (fixed(casino_core::ids::FLOOR_HOUSE), false, true),
+            (magic_context(), false, true),
+            (magic(), false, false),
+        ]
+    );
+    println!("callback_reveal, watched, scheduling the publish: {} CU", result.compute_units_consumed);
+}
+
+#[test]
+#[ignore = "needs cargo build-sbf"]
+fn a_ball_is_published_only_when_watched_and_handed_the_house() {
+    let player = Player::fixed();
+    let seat = Pubkey::new_unique().to_bytes();
+    let stranger = Pubkey::new_unique();
+    let land = |spin: Account, rest: Vec<(Pubkey, bool)>| {
+        let ix = callback_reveal(&player, [1; 32], 3, &rest);
+        let result = mollusk().process_instruction(&ix, &reveal_accounts(&ix, spin));
+        assert_eq!(result.raw_result, Ok(()), "the ball lands either way");
+        assert!(calls_to(magic()).is_empty(), "nothing scheduled");
+        result
+    };
+
+    let unwatched = land(player.spin_account(SpinStatus::Requested, 3), publish_metas());
+    assert_eq!(player.trailer_after(&unwatched.resulting_accounts).unwrap().status, observe::RESULT);
+
+    // Requested before a station sat down, or before this program asked for the accounts.
+    let bare = land(player.watched_spin(SpinStatus::Requested, 3, seat), vec![]);
+    let trailer = player.trailer_after(&bare.resulting_accounts).unwrap();
+    assert_eq!((trailer.status, trailer.result), (observe::RESULT, Spin::shown(&[1; 32], roulette_engine::spin(&[1; 32]))));
+    println!("callback_reveal, watched, no publish accounts: {} CU", bare.compute_units_consumed);
+    let quiet = land(player.spin_account(SpinStatus::Requested, 3), vec![]);
+    println!("callback_reveal, unwatched: {} CU", quiet.compute_units_consumed);
+
+    // Only the house pays and signs for a publish, with the Magic context and program after it.
+    land(player.watched_spin(SpinStatus::Requested, 3, seat), vec![(stranger, true), (magic_context(), true), (magic(), false)]);
+    land(player.watched_spin(SpinStatus::Requested, 3, seat), vec![(pda(&[b"house"]), true), (stranger, true), (magic(), false)]);
+    land(player.watched_spin(SpinStatus::Requested, 3, seat), vec![(pda(&[b"house"]), true), (magic_context(), true)]);
+}
+
+#[test]
+#[ignore = "needs cargo build-sbf"]
+fn a_spin_from_before_the_trailer_still_lands_its_ball() {
+    let player = Player::new();
+    let ix = callback_reveal(&player, [2; 32], 3, &publish_metas());
+    let result = mollusk().process_instruction(&ix, &reveal_accounts(&ix, player.spin_before_the_trailer(SpinStatus::Requested, 3)));
+    assert_eq!(result.raw_result, Ok(()));
+    let (s, _, size) = player.spin_after(&result.resulting_accounts);
+    assert_eq!((s.number, s.status, size), (roulette_engine::spin(&[2; 32]), SpinStatus::Rolled as u64, Spin::WITH_TERMS));
+    assert_eq!(player.trailer_after(&result.resulting_accounts), None, "nothing is written past the terms");
+    assert!(calls_to(magic()).is_empty());
 }
 
 #[test]
@@ -620,7 +984,7 @@ fn a_settled_payout_marks_the_spin_collected_and_books_what_it_paid() {
     // pays 0.36, red loses. 32 is red: red pays 0.2.
     let player = Player::fixed();
     for (number, paid) in [(17u8, 36 * SOL / 100), (32, 2 * SOL / 10), (0, 0)] {
-        let mut spin = player.spin_account(SpinStatus::Rolled, 3);
+        let mut spin = player.watched_spin(SpinStatus::Rolled, 3, [9; 32]);
         spin.data[std::mem::offset_of!(Spin, number)] = number;
         let ix = resolve_collect(&player);
         let result = mollusk().process_instruction(&ix, &collect_accounts(&ix, spin, books(false)));
@@ -628,6 +992,10 @@ fn a_settled_payout_marks_the_spin_collected_and_books_what_it_paid() {
         let (s, _, _) = player.spin_after(&result.resulting_accounts);
         assert_eq!(s.status, SpinStatus::Collected as u64);
         assert_eq!(s.number, number, "the result stays on the spin");
+        let trailer = player.trailer_after(&result.resulting_accounts).unwrap();
+        assert_eq!(trailer.status, observe::SETTLED);
+        assert_eq!(trailer.observer, [9; 32], "the station keeps showing it until the next bet");
+        assert_eq!(trailer.result, Spin::shown(&[4; 32], 17), "the result stays on show");
         let (a, _) = books_after(&result.resulting_accounts);
         assert_eq!(row(&a.payouts, [0; 32]), paid, "{number}");
         assert_eq!(a.spins_collected[1], 1, "counted at the table the spin was bought at");

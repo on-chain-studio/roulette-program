@@ -17,6 +17,11 @@ pub const ANALYTICS_READERS: [Pubkey; 2] = [DEV_KEY, OPS_KEY];
 /// The casino floor program. It is top-level over spins, so it must be a member of their permission.
 pub const PRIVATE_CASINO: Pubkey = Pubkey::from_str_const("EzQPZpLj8DccG7M7VCyr9kEm4wFLZi6pDGfxrAsLNz6z");
 
+/// `["house"]` and its bump, written out: the ball's callback checks the house it is handed for a
+/// floor publish against these instead of searching for them, which costs about 4,700 CU.
+pub const HOUSE: Pubkey = Pubkey::from_str_const("3ruv8H1UiA42NxZSneKzM2BNfFhxGV241Ca7QULysDCe");
+pub const HOUSE_BUMP: u8 = 253;
+
 /// Who the analytics permission names: the program and the vault, which are top-level over the
 /// settles that write the counters, then the analytics readers and the casino floor. `initialize`
 /// creates the permission with these; `sync_analytics_permission` brings a live one back to them.
@@ -45,6 +50,11 @@ mod tests {
         assert!(Roulette::is_admin(&OPS_KEY));
         assert!(!Roulette::is_admin(&DEV_KEY), "the dev key is a hot wallet");
         assert!(!Roulette::is_admin(&Pubkey::from_str_const("GqJs9BAtFcxYGB6z1fsSsnnAsMfY7g971pRNKwVsSLuP")), "the old test admin");
+    }
+
+    #[test]
+    fn the_house_constants_agree_with_their_derivation() {
+        assert_eq!(Pubkey::find_program_address(&[b"house"], &crate::ID), (HOUSE, HOUSE_BUMP));
     }
 
     #[test]
