@@ -36,6 +36,17 @@ pub struct RequestBet {
     pub bets:     Vec<PlaceBet>,
 }
 
+/// What `resolve_bet` is called back with after the `human` the vault puts first: the table, the
+/// consenter and the layout, laid out as `ResolveBet`'s remaining fields. They ride the receipt
+/// so the callback can write them — the vault is about to prove this key may act for the user.
+pub fn callback_args(table_id: u64, consenter: &Pubkey, bets: &[PlaceBet]) -> Result<Vec<u8>, ProgramError> {
+    let mut args = Vec::with_capacity(8 + 32 + 4 + bets.len() * 11);
+    args.extend_from_slice(&table_id.to_le_bytes());
+    args.extend_from_slice(consenter.as_ref());
+    bets.serialize(&mut args).map_err(|_| ProgramError::InvalidInstructionData)?;
+    Ok(args)
+}
+
 impl RequestBet {
     #[inline(always)]
     #[allow(clippy::too_many_arguments)]
@@ -71,13 +82,7 @@ impl RequestBet {
 
         let movements = vec![receipt::Movement { mint: Pubkey::new_from_array(table.mint), amount: stake, from: 0, to: 1 }];
 
-        // The table, the consenter and the layout ride the args so the callback can write them:
-        // the vault is about to prove this key may act for the user. Laid out as `ResolveBet`
-        // after the `human` the vault puts first.
-        let mut args = Vec::with_capacity(8 + 32 + 4 + self.bets.len() * 11);
-        args.extend_from_slice(&self.table_id.to_le_bytes());
-        args.extend_from_slice(wallet.address().as_ref());
-        self.bets.serialize(&mut args).map_err(|_| ProgramError::InvalidInstructionData)?;
+        let args = callback_args(self.table_id, wallet.address(), &self.bets)?;
 
         receipt::create(
             vault_program, house, house_ledger, wallet, receipt_account, ephemeral_vault,

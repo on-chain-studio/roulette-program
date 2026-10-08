@@ -110,3 +110,110 @@ fn a_table_must_be_able_to_take_and_pay_its_own_bets() {
         assert!(t.validate().is_err());
     }
 }
+
+#[test]
+fn the_wire_discriminators_never_move() {
+    // The little-endian u64 an instruction starts with. These are the numbers every client is
+    // built against, and the settle and VRF callbacks are registered with — `request_bet` and
+    // `request_collect` hand the vault 17 and 21, `request_reveal` hands the oracle 19, and a
+    // receipt or a request made before a renumbering would call the wrong instruction back. If
+    // this test needs editing, old clients are already broken.
+    use roulette::RouletteInstruction as ix;
+    assert_eq!(ix::INITIALIZE, 1);
+    assert_eq!(ix::DELEGATE, 2);
+    assert_eq!(ix::UNDELEGATE, 3);
+    assert_eq!(ix::REQUEST_UNDELEGATION, 4);
+    assert_eq!(ix::SET_TABLE, 5);
+    assert_eq!(ix::GROW_CONFIG, 6);
+    assert_eq!(ix::CLOSE_SPIN, 7);
+    assert_eq!(ix::OPEN_LEDGER, 8);
+    assert_eq!(ix::DELEGATE_TREASURY, 9);
+    assert_eq!(ix::UNDELEGATE_TREASURY, 10);
+    assert_eq!(ix::CLOSE_LEDGER, 11);
+    assert_eq!(ix::AUTHORIZE_TREASURY, 12);
+    assert_eq!(ix::SET_PRIVACY, 13);
+    assert_eq!(ix::WITHDRAW_HOUSE, 14);
+    assert_eq!(ix::REQUEST_BET, 16);
+    assert_eq!(ix::RESOLVE_BET, 17);
+    assert_eq!(ix::REQUEST_REVEAL, 18);
+    assert_eq!(ix::CALLBACK_REVEAL, 19);
+    assert_eq!(ix::REQUEST_COLLECT, 20);
+    assert_eq!(ix::RESOLVE_COLLECT, 21);
+    assert_eq!(ix::ADD_CALLER, 22);
+    assert_eq!(ix::UPGRADE_PERMISSIONS, 23);
+    assert_eq!(ix::SYNC_ANALYTICS_PERMISSION, 24);
+}
+
+mod wire {
+    use roulette::instructions::request_bet::{callback_args, PlaceBet};
+    use roulette::{Roulette, RouletteInstruction};
+    use roulette_engine::{RED_BET, SPLIT, STRAIGHT};
+
+    fn input(discriminator: u64, arguments: &[u8]) -> Vec<u8> {
+        [&discriminator.to_le_bytes()[..], arguments].concat()
+    }
+
+    #[test]
+    fn the_reserved_and_unused_numbers_reach_nothing() {
+        for unused in [0, 15, 25, 255] {
+            assert!(Roulette::instruction(&input(unused, &[])).is_err(), "{unused} was answered");
+        }
+        assert!(Roulette::instruction(&[17, 0, 0, 0]).is_err(), "a short tag was answered");
+    }
+
+    #[test]
+    fn the_delegation_program_reaches_undelegate_by_its_own_tag() {
+        // `sha256("global:process_undelegation")[..8]`, fixed by the delegation program.
+        let tag = u64::from_le_bytes([196, 28, 41, 206, 48, 37, 51, 167]);
+        let seeds = borsh::to_vec(&vec![b"house".to_vec()]).unwrap();
+        for discriminator in [3, tag] {
+            let RouletteInstruction::Undelegate(args) = Roulette::instruction(&input(discriminator, &seeds)).unwrap() else {
+                panic!("{discriminator} did not reach undelegate");
+            };
+            assert_eq!(args.args.pda_seeds, vec![b"house".to_vec()]);
+        }
+    }
+
+    #[test]
+    fn the_stake_s_settle_calls_resolve_bet_back_with_what_request_bet_priced() {
+        // The vault calls 17 with the `human` first, then the bytes `request_bet` handed it — and
+        // may append bytes of its own, which are left unread.
+        let human = [7u8; 32];
+        let consenter = casino_core::chain::Pubkey::new_from_array([9; 32]);
+        let bets = vec![
+            PlaceBet { kind: RED_BET, a: 0, b: 0, amount: 10_000_000 },
+            PlaceBet { kind: SPLIT, a: 0, b: 3, amount: 20_000_000 },
+            PlaceBet { kind: STRAIGHT, a: 36, b: 0, amount: 30_000_000 },
+        ];
+        let arguments = [&human[..], &callback_args(2, &consenter, &bets).unwrap(), &[0xAA; 16]].concat();
+        let RouletteInstruction::ResolveBet(bet) = Roulette::instruction(&input(17, &arguments)).unwrap() else {
+            panic!("17 did not reach resolve_bet");
+        };
+        assert_eq!(bet.args.human.to_bytes(), human);
+        assert_eq!(bet.args.table_id, 2);
+        assert_eq!(bet.args.consenter, consenter);
+        assert_eq!(bet.args.bets, bets);
+    }
+
+    #[test]
+    fn the_payout_s_settle_calls_resolve_collect_back_with_the_player() {
+        // `request_collect` hands the vault no arguments of its own: the human is all there is.
+        let human = [5u8; 32];
+        let arguments = [&human[..], &[0xBB; 8]].concat();
+        let RouletteInstruction::ResolveCollect(collect) = Roulette::instruction(&input(21, &arguments)).unwrap() else {
+            panic!("21 did not reach resolve_collect");
+        };
+        assert_eq!(collect.args.human.to_bytes(), human);
+    }
+
+    #[test]
+    fn the_oracle_s_answer_binds_the_seed_to_the_bet_generation() {
+        // The oracle calls 19 with its 32 bytes, then the args `request_reveal` handed it: the
+        // generation, little-endian.
+        let arguments = [&[5u8; 32][..], &4u64.to_le_bytes(), &[0xCC; 8]].concat();
+        let RouletteInstruction::CallbackReveal(reveal) = Roulette::instruction(&input(19, &arguments)).unwrap() else {
+            panic!("19 did not reach callback_reveal");
+        };
+        assert_eq!((reveal.args.randomness, reveal.args.generation), ([5; 32], 4));
+    }
+}
