@@ -894,7 +894,7 @@ fn a_watched_ball_lands_on_the_trailer_and_schedules_the_floor_s_publish() {
     let task = scheduled(&calls[0]);
     let (house, spin) = (core_key(&pda(&[b"house"])), core_key(&player.spin));
     assert_eq!(task.id, observe::publish_id(&roulette::ID, &spin), "one task per spin: a newer result replaces a waiting publish");
-    assert_eq!((task.interval, task.iterations), (0, 1), "once, at once");
+    assert_eq!((task.interval, task.iterations), (observe::PUBLISH_INTERVAL_MS, 1), "once, at once");
     assert_eq!(task.program, floor());
     assert_eq!(task.data, observe::PUBLISH.to_le_bytes());
     assert_eq!(
