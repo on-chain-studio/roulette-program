@@ -43,7 +43,7 @@ use roulette::instructions::set_table::SetTable;
 use roulette::state::analytics::{self, Analytics, Intake};
 use roulette::state::config::{self, Config, TableConfig, INITIAL_TABLES};
 use roulette::state::spin::{self, Bet, Spin, SpinStatus, NO_NUMBER};
-use roulette::state::table::{self as wheel, Bettors, Phase, Table, MAX_BETTORS};
+use roulette::state::table::{self as wheel, Bettors, Phase, Seated, Table, MAX_BETTORS, MAX_SEATED};
 use roulette_engine::{MAX_BETS, RED_BET, STRAIGHT};
 
 const SOL: u64 = 1_000_000_000;
@@ -418,6 +418,14 @@ fn table_key(id: u64) -> Pubkey {
 
 fn bettors_key(id: u64) -> Pubkey {
     pda(&[b"bettors", &id.to_le_bytes()])
+}
+
+fn seated_key(id: u64) -> Pubkey {
+    pda(&[b"seated", &id.to_le_bytes()])
+}
+
+fn seated_permission(id: u64) -> Pubkey {
+    fixed(casino_core::permission::address(&core_key(&seated_key(id))))
 }
 
 fn bettors_permission(id: u64) -> Pubkey {
@@ -1460,7 +1468,7 @@ fn instruction_of(ix: casino_core::chain::Instruction) -> Instruction {
 
 /// The round's `Tick`, as its task fires it.
 fn tick(id: u64, round: u64) -> Instruction {
-    instruction_of(roulette::utils::round::tick_instruction(&core_key(&table_key(id)), &core_key(&bettors_key(id)), round))
+    instruction_of(roulette::utils::round::tick_instruction(&core_key(&table_key(id)), &core_key(&bettors_key(id)), &core_key(&seated_key(id)), round))
 }
 
 /// A VRF request as the stand-in recorded it: the input, the callback's number, its accounts
@@ -1588,7 +1596,7 @@ fn a_bet_at_a_landed_table_opens_the_next_round_and_schedules_its_tick() {
     );
     assert_eq!(result.raw_result, Ok(()));
     let w = Wheel::after(0, &result.resulting_accounts);
-    assert_eq!((w.table.round, w.table.phase(), w.table.deadline, w.table.bettors), (42, Phase::Betting, NOW + 15, 1));
+    assert_eq!((w.table.round, w.table.phase(), w.table.deadline, w.table.bettors), (42, Phase::Betting, NOW + roulette::constants::BETTING_SECS, 1));
     assert_eq!((w.table.number, w.table.seed, w.table.history), (landed.table.number, [4; 32], landed.table.history), "the last ball stays on show");
     assert_eq!((w.bettors.round, w.bettors.listed()), (42, &[player.spin.to_bytes()][..]), "last round's list is gone");
     let (s, _, _) = player.spin_after(&result.resulting_accounts);
@@ -1608,7 +1616,7 @@ fn a_bet_at_a_landed_table_opens_the_next_round_and_schedules_its_tick() {
         task.accounts,
         vec![
             (table_key(0), false, true),
-            (bettors_key(0), false, false),
+            (bettors_key(0), false, true),
             (pda(&[b"house"]), false, true),
             (magic_context(), false, true),
             (magic(), false, false),
@@ -1617,6 +1625,7 @@ fn a_bet_at_a_landed_table_opens_the_next_round_and_schedules_its_tick() {
             (fixed(roulette::constants::SLOT_HASHES), false, false),
             (Pubkey::default(), false, false),
             (vrf(), false, false),
+            (seated_key(0), false, true),
         ]
     );
     println!("resolve_bet, opening a round: {} CU", result.compute_units_consumed);
@@ -1695,13 +1704,17 @@ fn the_tick_waits_for_the_deadline_then_asks_for_one_ball_for_the_round() {
     assert_eq!(request.accounts.len(), 16);
     println!("tick, closing a round of {MAX_BETTORS}: {} CU", result.compute_units_consumed);
 
-    // A list left from another round is never asked for.
+    // A list left from another round is never asked for; the round still gets its ball, for the
+    // people at the table to watch.
     let mut stale = Wheel::betting(0, 9, NOW, &spins);
     stale.bettors.round = 8;
     let result = mollusk().process_instruction(&ix, &named(&ix, &stale.accounts()));
     assert_eq!(result.raw_result, Ok(()));
-    assert!(calls_to(vrf()).is_empty());
-    assert_eq!(Wheel::after(0, &result.resulting_accounts).table.phase(), Phase::Landed, "a round with nobody in it has no ball");
+    let requests = calls_to(vrf());
+    assert_eq!(requests.len(), 1, "a ball, with nobody in the round");
+    assert_eq!(requested(&requests[0]).accounts, vec![(table_key(0), false, true), (pda(&[b"house"]), false, true), (magic_context(), false, true), (magic(), false, false)]);
+    let w = Wheel::after(0, &result.resulting_accounts);
+    assert_eq!((w.table.phase(), w.table.closed_at), (Phase::Spinning, NOW as u32));
 }
 
 #[test]
@@ -1726,18 +1739,28 @@ fn a_ball_that_does_not_land_is_asked_for_again() {
 #[ignore = "needs cargo build-sbf"]
 fn a_round_that_has_landed_stops_its_tick() {
     let table = core_key(&table_key(0));
-    let cancelled = |w: Wheel, round: u64| {
+    let fire = |w: &Wheel, round: u64, now: i64| {
         let ix = tick(0, round);
-        let result = mollusk().process_instruction(&ix, &named(&ix, &w.accounts()));
+        let mut m = mollusk();
+        m.sysvars.clock.unix_timestamp = now;
+        let result = m.process_instruction(&ix, &named(&ix, &w.accounts()));
         assert_eq!(result.raw_result, Ok(()));
         assert!(calls_to(vrf()).is_empty());
-        assert_eq!(Wheel::after(0, &result.resulting_accounts).table, w.table, "the table is not touched");
-        magic_calls(7).iter().map(|c| u64::from_le_bytes(c[4..12].try_into().unwrap())).collect::<Vec<_>>()
+        let cancels = magic_calls(7).iter().map(|c| u64::from_le_bytes(c[4..12].try_into().unwrap())).collect::<Vec<_>>();
+        (Wheel::after(0, &result.resulting_accounts).table, cancels)
     };
     let id = |round| roulette::utils::round::tick_id(&table, round);
-    assert_eq!(cancelled(Wheel::landed(0, 9), 9), vec![id(9)], "its own round, landed");
-    assert_eq!(cancelled(Wheel::betting(0, 10, NOW - 1, &[Pubkey::new_unique()]), 9), vec![id(9)], "the table moved on");
-    assert_eq!(cancelled(Wheel::betting(0, 10, NOW - 1, &[Pubkey::new_unique()]), 11), Vec::<u64>::new(), "a round still to come");
+    let mut stopped = Wheel::landed(0, 9);
+    stopped.table.deadline = 0;
+    assert_eq!(fire(&stopped, 9, NOW), (stopped.table, vec![id(9)]), "a stopped wheel: its own round's task stops");
+    let mut showing = Wheel::landed(0, 9);
+    showing.table.deadline = NOW + 1;
+    assert_eq!(fire(&showing, 9, NOW), (showing.table, vec![]), "the ball still on show: nothing");
+    let (t, cancels) = fire(&showing, 9, NOW + 1);
+    assert_eq!((t.round, t.phase(), t.deadline, cancels), (9, Phase::Landed, 0, vec![id(9)]), "nobody seated: the wheel stops");
+    let moved = Wheel::betting(0, 10, NOW - 1, &[Pubkey::new_unique()]);
+    assert_eq!(fire(&moved, 9, NOW), (moved.table, vec![id(9)]), "the table moved on");
+    assert_eq!(fire(&moved, 11, NOW), (moved.table, vec![]), "a round still to come");
 }
 
 #[test]
@@ -1802,13 +1825,14 @@ fn two_players_at_one_table_are_paid_on_one_ball() {
     assert_eq!(r.raw_result, Ok(()));
     assert!(magic_calls(6).is_empty(), "Bo's joined it");
     let w = Wheel::after(0, &world);
-    assert_eq!((w.table.round, w.table.phase(), w.table.bettors, w.table.deadline), (4, Phase::Betting, 2, NOW + 15));
+    let betting = roulette::constants::BETTING_SECS;
+    assert_eq!((w.table.round, w.table.phase(), w.table.bettors, w.table.deadline), (4, Phase::Betting, 2, NOW + betting));
 
     // The tick before the deadline does nothing; at it, it asks for the ball.
     let r = run(&mut m, &mut world, &tick(0, 4));
     assert_eq!(r.raw_result, Ok(()));
     assert!(calls_to(vrf()).is_empty());
-    m.sysvars.clock.unix_timestamp = NOW + 15;
+    m.sysvars.clock.unix_timestamp = NOW + betting;
     let r = run(&mut m, &mut world, &tick(0, 4));
     assert_eq!(r.raw_result, Ok(()));
     let requests = calls_to(vrf());
@@ -1824,12 +1848,15 @@ fn two_players_at_one_table_are_paid_on_one_ball() {
 
     // One answer.
     let seed = landing_on(17);
-    m.sysvars.clock.unix_timestamp = NOW + 17;
+    let landed_at = NOW + betting + 2;
+    m.sysvars.clock.unix_timestamp = landed_at;
     let r = run(&mut m, &mut world, &answer(&request, seed));
     assert_eq!(r.raw_result, Ok(()));
     println!("callback_round, two spins, one watched: {} CU", r.compute_units_consumed);
     let w = Wheel::after(0, &world);
-    assert_eq!((w.table.phase(), w.table.number, w.table.seed, w.table.landed_at), (Phase::Landed, 17, seed, NOW + 17));
+    assert_eq!((w.table.phase(), w.table.number, w.table.seed, w.table.landed_at), (Phase::Landed, 17, seed, landed_at));
+    let next = NOW + betting + roulette::constants::SPIN_SECS + roulette::constants::RESULT_SECS;
+    assert_eq!(w.table.deadline, next, "the next round, once the ball has rolled and been on show");
     assert_eq!((w.table.history[0], w.table.history[1], w.table.history_len), (17, roulette_engine::spin(&[4; 32]), 2));
     for (player, bets) in [(&ada, &ada_layout), (&bo, &bo_layout)] {
         let (s, _, _) = player.spin_after(&world);
@@ -1851,10 +1878,16 @@ fn two_players_at_one_table_are_paid_on_one_ball() {
     // A late second answer for the round is refused whole.
     let r = run(&mut m, &mut world, &answer(&request, [9; 32]));
     assert_eq!(r.raw_result, core(casino_core::CoreError::WrongStatus));
-    // The tick's next fire stops it.
+    // Nobody sat at the table (they bet from wherever they are): once the ball has been on show,
+    // the tick stops the wheel.
+    let r = run(&mut m, &mut world, &tick(0, 4));
+    assert_eq!(r.raw_result, Ok(()));
+    assert!(magic_calls(7).is_empty(), "still on show");
+    m.sysvars.clock.unix_timestamp = next;
     let r = run(&mut m, &mut world, &tick(0, 4));
     assert_eq!(r.raw_result, Ok(()));
     assert_eq!(magic_calls(7).len(), 1);
+    assert_eq!(Wheel::after(0, &world).table.deadline, 0, "stopped");
 
     // Each collects on their own; Ada's next bet opens round 5.
     for player in [&ada, &bo] {
@@ -1976,4 +2009,380 @@ fn a_spin_at_a_table_draws_no_ball_of_its_own() {
     let result = mollusk().process_instruction(&ix, &accounts);
     assert_eq!(result.raw_result, custom(roulette::error::GameError::TableSpin as u32));
     assert!(calls_to(vrf()).is_empty());
+}
+
+// ── the rolling wheel ──────────────────────────────────────────────────────────────────────
+
+fn join_table(player: &Pubkey, id: u64) -> Instruction {
+    let mut data = 27u64.to_le_bytes().to_vec();
+    data.extend_from_slice(&id.to_le_bytes());
+    Instruction::new_with_bytes(
+        program(),
+        &data,
+        vec![
+            AccountMeta::new_readonly(*player, true),
+            AccountMeta::new_readonly(pda(&[b"config"]), false),
+            AccountMeta::new(pda(&[b"house"]), false),
+            AccountMeta::new(table_key(id), false),
+            AccountMeta::new(bettors_key(id), false),
+            AccountMeta::new(bettors_permission(id), false),
+            AccountMeta::new(seated_key(id), false),
+            AccountMeta::new(seated_permission(id), false),
+            AccountMeta::new(fixed(casino_core::magicblock::EPHEMERAL_VAULT_ID), false),
+            AccountMeta::new_readonly(magic(), false),
+            AccountMeta::new_readonly(acl(), false),
+            AccountMeta::new(magic_context(), false),
+        ],
+    )
+}
+
+fn leave_table(player: &Pubkey, id: u64) -> Instruction {
+    let mut data = 28u64.to_le_bytes().to_vec();
+    data.extend_from_slice(&id.to_le_bytes());
+    Instruction::new_with_bytes(program(), &data, vec![AccountMeta::new_readonly(*player, true), AccountMeta::new(seated_key(id), false)])
+}
+
+/// Table `id`'s seated list holding `players`, each last seen when given, and its permission.
+fn seated(id: u64, players: &[(Pubkey, i64)]) -> [(Pubkey, Account); 2] {
+    let mut s = Seated::new(id);
+    for (i, (p, seen)) in players.iter().enumerate() {
+        s.players[i] = p.to_bytes();
+        s.seen[i] = *seen;
+    }
+    s.count = players.len() as u64;
+    [(seated_key(id), owned(bytemuck::bytes_of(&s).to_vec())), (seated_permission(id), permission(&seated_key(id), &[(0, program())]))]
+}
+
+fn seated_after(id: u64, accounts: &[(Pubkey, Account)]) -> Seated {
+    let (_, a) = accounts.iter().find(|(k, _)| *k == seated_key(id)).unwrap();
+    *bytemuck::from_bytes::<Seated>(&a.data[..Seated::SIZE])
+}
+
+fn sit(ix: &Instruction, wheel: &[(Pubkey, Account)], list: &[(Pubkey, Account)]) -> mollusk_svm::result::InstructionResult {
+    let mut known = vec![(pda(&[b"config"]), shelf())];
+    known.extend_from_slice(wheel);
+    known.extend_from_slice(list);
+    mollusk().process_instruction(ix, &named(ix, &known))
+}
+
+#[test]
+#[ignore = "needs cargo build-sbf"]
+fn the_first_player_to_sit_at_a_new_table_makes_it_and_starts_the_wheel() {
+    let ada = Pubkey::new_unique();
+    let ix = join_table(&ada, 1);
+    let result = sit(&ix, &Wheel::none(1), &[(seated_key(1), Player::no_spin()), (seated_permission(1), no_permission())]);
+    assert_eq!(result.raw_result, Ok(()));
+    let sizes: Vec<u32> = magic_calls(12).iter().map(|c| u32::from_le_bytes(c[4..8].try_into().unwrap())).collect();
+    assert_eq!(sizes, vec![Table::SIZE as u32, Bettors::SIZE as u32, Seated::SIZE as u32], "the table, its bettors, who is seated");
+    let (_, list_permission) = result.resulting_accounts.iter().find(|(k, _)| *k == seated_permission(1)).unwrap();
+    assert_eq!(members_of(&list_permission.data), vec![(0, program())], "who sits where is the program's alone");
+    let w = Wheel::after(1, &result.resulting_accounts);
+    assert_eq!((w.table.round, w.table.phase(), w.table.deadline), (1, Phase::Betting, NOW + roulette::constants::BETTING_SECS));
+    let s = seated_after(1, &result.resulting_accounts);
+    assert_eq!((s.count, s.players[0], s.seen[0]), (1, ada.to_bytes(), NOW));
+    let schedules = magic_calls(6);
+    assert_eq!(schedules.len(), 1, "the round's task");
+    let task = scheduled(&schedules[0]);
+    assert_eq!(task.id, roulette::utils::round::tick_id(&core_key(&table_key(1)), 1));
+    assert_eq!(task.accounts.last(), Some(&(seated_key(1), false, true)), "the task reads who is seated");
+    println!("join_table, a new table: {} CU", result.compute_units_consumed);
+
+    // Not a table on the shelf, or not signed: refused.
+    assert_eq!(sit(&join_table(&ada, 99), &Wheel::none(99), &[]).raw_result, custom(roulette::error::GameError::InvalidTable as u32));
+    let mut unsigned = join_table(&ada, 1);
+    unsigned.accounts[0].is_signer = false;
+    assert_eq!(sit(&unsigned, &Wheel::none(1), &[]).raw_result, Err(InstructionError::MissingRequiredSignature));
+}
+
+#[test]
+#[ignore = "needs cargo build-sbf"]
+fn sitting_at_a_rolling_wheel_seats_the_player_and_starts_nothing() {
+    let (ada, bo) = (Pubkey::new_unique(), Pubkey::new_unique());
+    let mut showing = Wheel::landed(0, 9);
+    showing.table.deadline = NOW + 3;
+    for (wheel, what) in [(Wheel::open(0), "betting"), (Wheel::spinning(0, 7, NOW + 5, &[]), "the ball in the air"), (showing, "the ball on show")] {
+        let result = sit(&join_table(&bo, 0), &wheel.accounts(), &seated(0, &[(ada, NOW - 10)]));
+        assert_eq!(result.raw_result, Ok(()), "{what}");
+        assert!(magic_calls(6).is_empty(), "{what}: the wheel is already rolling");
+        assert_eq!(Wheel::after(0, &result.resulting_accounts).table, wheel.table, "{what}: the table is not touched");
+        let s = seated_after(0, &result.resulting_accounts);
+        assert_eq!((s.count, s.players[1]), (2, bo.to_bytes()));
+    }
+    // Sitting again refreshes; it does not seat twice.
+    let result = sit(&join_table(&ada, 0), &Wheel::open(0).accounts(), &seated(0, &[(ada, NOW - 10)]));
+    let s = seated_after(0, &result.resulting_accounts);
+    assert_eq!((s.count, s.seen[0]), (1, NOW));
+    println!("join_table, a rolling wheel: {} CU", result.compute_units_consumed);
+}
+
+#[test]
+#[ignore = "needs cargo build-sbf"]
+fn a_full_table_turns_the_next_player_away_until_a_seat_goes_idle() {
+    let players: Vec<(Pubkey, i64)> = (0..MAX_SEATED).map(|_| (Pubkey::new_unique(), NOW - 10)).collect();
+    let late = Pubkey::new_unique();
+    let full = custom(roulette::error::GameError::TableFull as u32);
+    assert_eq!(sit(&join_table(&late, 0), &Wheel::open(0).accounts(), &seated(0, &players)).raw_result, full);
+    let mut idle = players.clone();
+    idle[3].1 = NOW - roulette::constants::SEATED_IDLE_SECS;
+    let result = sit(&join_table(&late, 0), &Wheel::open(0).accounts(), &seated(0, &idle));
+    assert_eq!(result.raw_result, Ok(()));
+    let s = seated_after(0, &result.resulting_accounts);
+    assert_eq!(s.count as usize, MAX_SEATED);
+    assert!(!s.players.contains(&players[3].0.to_bytes()) && s.players.contains(&late.to_bytes()), "the idle seat went to the new player");
+}
+
+#[test]
+#[ignore = "needs cargo build-sbf"]
+fn leaving_takes_only_the_signer_off_the_table() {
+    let (ada, bo) = (Pubkey::new_unique(), Pubkey::new_unique());
+    let ix = leave_table(&ada, 0);
+    let result = mollusk().process_instruction(&ix, &named(&ix, &seated(0, &[(ada, NOW), (bo, NOW)])));
+    assert_eq!(result.raw_result, Ok(()));
+    let s = seated_after(0, &result.resulting_accounts);
+    assert_eq!((s.count, s.players[0]), (1, bo.to_bytes()));
+    // Not seated, or a table never sat at: nothing.
+    let ix = leave_table(&Pubkey::new_unique(), 0);
+    assert_eq!(mollusk().process_instruction(&ix, &named(&ix, &seated(0, &[(bo, NOW)]))).raw_result, Ok(()));
+    let ix = leave_table(&ada, 1);
+    assert_eq!(mollusk().process_instruction(&ix, &named(&ix, &[(seated_key(1), Player::no_spin())])).raw_result, Ok(()));
+    let mut unsigned = leave_table(&bo, 0);
+    unsigned.accounts[0].is_signer = false;
+    assert_eq!(mollusk().process_instruction(&unsigned, &named(&unsigned, &seated(0, &[(bo, NOW)]))).raw_result, Err(InstructionError::MissingRequiredSignature));
+}
+
+#[test]
+#[ignore = "needs cargo build-sbf"]
+fn the_wheel_rolls_on_while_anyone_is_seated_and_stops_when_nobody_is() {
+    let table = core_key(&table_key(0));
+    let id = |round| roulette::utils::round::tick_id(&table, round);
+    let ada = Pubkey::new_unique();
+    let mut shown = Wheel::landed(0, 9);
+    shown.table.deadline = NOW;
+    let fire = |list: [(Pubkey, Account); 2]| {
+        let ix = tick(0, 9);
+        let mut known = shown.accounts().to_vec();
+        known.extend(list);
+        mollusk().process_instruction(&ix, &named(&ix, &known))
+    };
+
+    // Ada is seated: the next round opens, with its own task, and this one's stops.
+    let result = fire(seated(0, &[(ada, NOW - 60)]));
+    assert_eq!(result.raw_result, Ok(()));
+    let w = Wheel::after(0, &result.resulting_accounts);
+    assert_eq!((w.table.round, w.table.phase(), w.table.deadline, w.table.bettors), (10, Phase::Betting, NOW + roulette::constants::BETTING_SECS, 0));
+    assert_eq!((w.table.number, w.table.history), (shown.table.number, shown.table.history), "the last ball stays on show");
+    assert_eq!((w.bettors.round, w.bettors.count), (10, 0), "a fresh list");
+    let schedules = magic_calls(6);
+    assert_eq!(schedules.len(), 1);
+    assert_eq!(scheduled(&schedules[0]).id, id(10));
+    let cancels: Vec<u64> = magic_calls(7).iter().map(|c| u64::from_le_bytes(c[4..12].try_into().unwrap())).collect();
+    assert_eq!(cancels, vec![id(9)]);
+    println!("tick, rolling on: {} CU", result.compute_units_consumed);
+
+    // Ada sat down and has gone quiet past the idle time: she is dropped, and the wheel stops.
+    let result = fire(seated(0, &[(ada, NOW - roulette::constants::SEATED_IDLE_SECS)]));
+    assert_eq!(result.raw_result, Ok(()));
+    let w = Wheel::after(0, &result.resulting_accounts);
+    assert_eq!((w.table.round, w.table.phase(), w.table.deadline), (9, Phase::Landed, 0));
+    assert_eq!(seated_after(0, &result.resulting_accounts).count, 0);
+    assert!(magic_calls(6).is_empty());
+    assert_eq!(magic_calls(7).len(), 1);
+
+    // A task from before the seated list (one account fewer) stops the wheel too.
+    let mut ix = tick(0, 9);
+    ix.accounts.pop();
+    let result = mollusk().process_instruction(&ix, &named(&ix, &shown.accounts()));
+    assert_eq!(result.raw_result, Ok(()));
+    assert_eq!(Wheel::after(0, &result.resulting_accounts).table.deadline, 0);
+
+    // Another table's list is refused.
+    let mut ix = tick(0, 9);
+    ix.accounts[10].pubkey = seated_key(1);
+    let mut known = shown.accounts().to_vec();
+    known.extend(seated(1, &[(ada, NOW)]));
+    assert_eq!(mollusk().process_instruction(&ix, &named(&ix, &known)).raw_result, core(casino_core::CoreError::InvalidPDA));
+}
+
+#[test]
+#[ignore = "needs cargo build-sbf"]
+fn a_still_wheel_starts_with_a_bet_but_a_ball_on_show_holds_it_for_the_next_round() {
+    let player = Player::fixed();
+    let bet_at = |w: Wheel| {
+        let ix = resolve_bet(&player, 0, layout(), true);
+        mollusk().process_instruction(&ix, &at_wheel(&ix, player.spin_account(SpinStatus::Collected, 3), player.full_permission(), books(false), w.accounts()))
+    };
+    let mut showing = Wheel::landed(0, 9);
+    showing.table.deadline = NOW + 2;
+    assert_eq!(bet_at(showing).raw_result, custom(roulette::error::GameError::BettingClosed as u32), "the next round takes it");
+    let mut stopped = Wheel::landed(0, 9);
+    stopped.table.deadline = 0;
+    let result = bet_at(stopped);
+    assert_eq!(result.raw_result, Ok(()));
+    let w = Wheel::after(0, &result.resulting_accounts);
+    assert_eq!((w.table.round, w.table.phase()), (10, Phase::Betting));
+    assert_eq!(magic_calls(6).len(), 1, "its task");
+}
+
+#[test]
+#[ignore = "needs cargo build-sbf"]
+fn a_round_nobody_bet_in_lands_its_ball_on_the_table() {
+    let mut wheel = Wheel::spinning(0, 9, NOW + 5, &[]);
+    wheel.table.closed_at = (NOW - 1) as u32;
+    let ix = callback_round(0, 9, landing_on(23), &[]);
+    let result = mollusk().process_instruction(&ix, &named(&ix, &wheel.accounts()));
+    assert_eq!(result.raw_result, Ok(()));
+    let (_, table) = result.resulting_accounts.iter().find(|(k, _)| *k == table_key(0)).unwrap();
+    let t = *bytemuck::from_bytes::<Table>(&table.data[..Table::SIZE]);
+    assert_eq!((t.phase(), t.number, t.history[0]), (Phase::Landed, 23, 23));
+    assert_eq!(t.deadline, NOW - 1 + roulette::constants::SPIN_SECS + roulette::constants::RESULT_SECS);
+    assert!(calls_to(magic()).is_empty(), "nobody to publish to");
+}
+
+// ── taking chips back ──────────────────────────────────────────────────────────────────────
+
+use roulette::instructions::resolve_pull_back::ResolvePullBack;
+
+fn resolve_pull_back(player: &Player, generation: u64, keep: Vec<PlaceBet>, table_id: u64) -> Instruction {
+    let mut data = 30u64.to_le_bytes().to_vec();
+    data.extend(borsh::to_vec(&ResolvePullBack { human: core_key(&player.user), generation, keep }).unwrap());
+    Instruction::new_with_bytes(
+        program(),
+        &data,
+        vec![
+            AccountMeta::new_readonly(Pubkey::new_unique(), false),
+            AccountMeta::new_readonly(vault_authority(), true),
+            AccountMeta::new(pda(&[b"house"]), false),
+            AccountMeta::new(player.spin, false),
+            AccountMeta::new(table_key(table_id), false),
+            AccountMeta::new(bettors_key(table_id), false),
+            AccountMeta::new(pda(&[b"analytics"]), false),
+            AccountMeta::new_readonly(fixed(casino_core::magicblock::EPHEMERAL_VAULT_ID), false),
+        ],
+    )
+}
+
+/// Books that have taken `lamports` in, and counted `placed` spins at table 0.
+fn books_with(lamports: u64, placed: u64) -> Account {
+    let mut account = books(false);
+    let a = bytemuck::from_bytes_mut::<Analytics>(&mut account.data[..Analytics::SIZE]);
+    a.lamports_in = lamports;
+    a.spins_placed[0] = placed;
+    account
+}
+
+/// Pulls back to `keep` on the fixture spin (red 0.1 and 17 at 0.01, bet 3) waiting in round 9 of
+/// table 0, at `wheel`.
+fn pull_back(player: &Player, keep: Vec<PlaceBet>, wheel: Wheel) -> mollusk_svm::result::InstructionResult {
+    let ix = resolve_pull_back(player, 3, keep, 0);
+    let mut known = wheel.accounts().to_vec();
+    known.push((player.spin, waiting(player, 0, 9, [0; 32])));
+    known.push((pda(&[b"analytics"]), books_with(SOL / 10 + SOL / 100, 1)));
+    mollusk().process_instruction(&ix, &named(&ix, &known))
+}
+
+const RED: PlaceBet = PlaceBet { kind: RED_BET, a: 0, b: 0, amount: SOL / 10 };
+
+#[test]
+#[ignore = "needs cargo build-sbf"]
+fn chips_taken_back_in_part_leave_the_rest_riding_the_ball() {
+    let player = Player::new();
+    let other = Pubkey::new_unique();
+    let result = pull_back(&player, vec![RED], Wheel::betting(0, 9, NOW + 5, &[player.spin, other]));
+    assert_eq!(result.raw_result, Ok(()));
+    let (s, _, _) = player.spin_after(&result.resulting_accounts);
+    assert_eq!((s.status, s.stake, s.count, s.bets[0].amount), (SpinStatus::Bought as u64, SOL / 10, 1, SOL / 10));
+    let trailer = player.trailer_after(&result.resulting_accounts).unwrap();
+    assert_eq!((trailer.status, trailer.stake), (observe::PENDING, SOL / 10), "the floor shows what is left");
+    assert_eq!(Wheel::after(0, &result.resulting_accounts).bettors.count, 2, "still in the round");
+    let (a, _) = books_after(&result.resulting_accounts);
+    assert_eq!((a.lamports_in, a.spins_placed[0]), (SOL / 10, 1), "the 0.01 went back");
+    println!("resolve_pull_back, in part: {} CU", result.compute_units_consumed);
+}
+
+#[test]
+#[ignore = "needs cargo build-sbf"]
+fn a_bet_taken_back_whole_leaves_the_round() {
+    let player = Player::new();
+    let other = Pubkey::new_unique();
+    let result = pull_back(&player, vec![], Wheel::betting(0, 9, NOW + 5, &[player.spin, other]));
+    assert_eq!(result.raw_result, Ok(()));
+    let (s, _, _) = player.spin_after(&result.resulting_accounts);
+    assert_eq!((s.status, s.stake, s.count), (SpinStatus::Collected as u64, 0, 0), "free for the next bet");
+    let trailer = player.trailer_after(&result.resulting_accounts).unwrap();
+    assert_eq!((trailer.status, trailer.stake, trailer.bet[0]), (observe::IDLE, 0, 0), "no chips on the felt");
+    let w = Wheel::after(0, &result.resulting_accounts);
+    assert_eq!((w.bettors.listed(), w.table.bettors), (&[other.to_bytes()][..], 1));
+    let (a, _) = books_after(&result.resulting_accounts);
+    assert_eq!((a.lamports_in, a.spins_placed[0]), (0, 0));
+}
+
+#[test]
+#[ignore = "needs cargo build-sbf"]
+fn only_chips_down_come_back_and_only_while_the_round_takes_bets() {
+    let player = Player::new();
+    let open = || Wheel::betting(0, 9, NOW + 5, &[player.spin]);
+    let invalid = custom(roulette::error::GameError::InvalidBet as u32);
+    let closed = custom(roulette::error::GameError::BettingClosed as u32);
+    assert_eq!(pull_back(&player, vec![RED, PlaceBet { kind: STRAIGHT, a: 17, b: 0, amount: SOL / 50 }], open()).raw_result, invalid, "more than is down");
+    assert_eq!(pull_back(&player, vec![PlaceBet { kind: STRAIGHT, a: 5, b: 0, amount: SOL / 100 }], open()).raw_result, invalid, "a spot never bet");
+    let all = vec![RED, PlaceBet { kind: STRAIGHT, a: 17, b: 0, amount: SOL / 100 }];
+    assert_eq!(pull_back(&player, all, open()).raw_result, invalid, "nothing taken back");
+    assert_eq!(pull_back(&player, vec![PlaceBet { amount: SOL / 200, ..RED }], open()).raw_result, custom(roulette::error::GameError::BetOutOfLimits as u32));
+    assert_eq!(pull_back(&player, vec![RED], Wheel::betting(0, 9, NOW, &[player.spin])).raw_result, closed, "at the deadline");
+    assert_eq!(pull_back(&player, vec![RED], Wheel::spinning(0, 9, NOW + 5, &[player.spin])).raw_result, closed, "the ball in the air");
+    assert_eq!(pull_back(&player, vec![RED], Wheel::betting(0, 10, NOW + 5, &[])).raw_result, closed, "another round");
+
+    // A pull-back for an earlier bet on the spin, or not settled by the vault, is refused.
+    let ix = resolve_pull_back(&player, 2, vec![RED], 0);
+    let mut known = open().accounts().to_vec();
+    known.push((player.spin, waiting(&player, 0, 9, [0; 32])));
+    known.push((pda(&[b"analytics"]), books(false)));
+    assert_eq!(mollusk().process_instruction(&ix, &named(&ix, &known)).raw_result, core(casino_core::CoreError::WrongStatus));
+    let mut unsigned = resolve_pull_back(&player, 3, vec![RED], 0);
+    unsigned.accounts[1].is_signer = false;
+    assert!(mollusk().process_instruction(&unsigned, &named(&unsigned, &known)).raw_result.is_err());
+}
+
+fn request_pull_back(player: &Player, signer: &Pubkey, keep: Vec<PlaceBet>) -> Instruction {
+    let mut data = 29u64.to_le_bytes().to_vec();
+    data.extend(borsh::to_vec(&roulette::instructions::request_pull_back::RequestPullBack { keep }).unwrap());
+    let house = pda(&[b"house"]);
+    Instruction::new_with_bytes(
+        program(),
+        &data,
+        vec![
+            AccountMeta::new_readonly(*signer, true),
+            AccountMeta::new_readonly(player.user, false),
+            AccountMeta::new(house, false),
+            AccountMeta::new_readonly(player.spin, false),
+            AccountMeta::new_readonly(table_key(0), false),
+            AccountMeta::new(fixed(casino_core::receipt::address(&roulette::ID, &core_key(signer))), false),
+            AccountMeta::new(fixed(casino_core::magicblock::EPHEMERAL_VAULT_ID), false),
+            AccountMeta::new_readonly(magic(), false),
+            AccountMeta::new_readonly(vault(), false),
+            AccountMeta::new(fixed(casino_core::vault::ledger(&core_key(&house))), false),
+            AccountMeta::new(magic_context(), false),
+        ],
+    )
+}
+
+#[test]
+#[ignore = "needs cargo build-sbf"]
+fn taking_chips_back_asks_the_vault_for_the_difference_house_to_player() {
+    let player = Player::new();
+    let run = |ix: &Instruction| {
+        let mut known = Wheel::betting(0, 9, NOW + 5, &[player.spin]).accounts().to_vec();
+        known.push((player.spin, waiting(&player, 0, 9, [0; 32])));
+        known.push((vault(), builtin(vault(), "fake_vault")));
+        mollusk().process_instruction(ix, &named(ix, &known))
+    };
+    let result = run(&request_pull_back(&player, &player.session, vec![RED]));
+    assert_eq!(result.raw_result, Ok(()));
+    let receipts = calls_to(vault());
+    assert_eq!(receipts.len(), 1);
+    assert_eq!(receipts[0][44..52], (SOL / 100).to_le_bytes(), "the 0.01 on 17");
+    assert_eq!(receipts[0][52..54], [1, 0], "house (1) to player (0)");
+    println!("request_pull_back: {} CU (the vault's own work not included)", result.compute_units_consumed);
+    assert_eq!(run(&request_pull_back(&player, &player.user, vec![])).raw_result, Ok(()), "the wallet itself may");
+    assert_eq!(run(&request_pull_back(&player, &Pubkey::new_unique(), vec![])).raw_result, core(casino_core::CoreError::Unauthorized), "nobody else");
 }

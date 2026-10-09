@@ -84,6 +84,10 @@ pub fn table_of(id: u64) -> Pubkey {
 pub fn bettors_of(id: u64) -> Pubkey {
     pda(&[b"bettors", &id.to_le_bytes()])
 }
+/// Who is seated at table `id`: private.
+pub fn seated_of(id: u64) -> Pubkey {
+    pda(&[b"seated", &id.to_le_bytes()])
+}
 
 /// The table's wheel as the rollup has it; `None` before its first bet.
 pub async fn wheel(at: &casino_ops::Endpoint, id: u64) -> Result<Option<RoundTable>> {
@@ -95,7 +99,8 @@ pub async fn wheel(at: &casino_ops::Endpoint, id: u64) -> Result<Option<RoundTab
 pub fn tick_instruction(id: u64, round: u64) -> Instruction {
     built(generated::Roulette::tick_instruction(
         table_of(id), bettors_of(id), house(), MAGIC_CONTEXT, MAGIC_PROGRAM, identity(), roulette::constants::ORACLE_QUEUE,
-        roulette::constants::SLOT_HASHES, SYSTEM_PROGRAM, casino_core::ids::VRF_PROGRAM, Tick { round },
+        roulette::constants::SLOT_HASHES, SYSTEM_PROGRAM, casino_core::ids::VRF_PROGRAM,
+        vec![casino_ops::AccountMeta::new(seated_of(id), false)], Tick { round },
     ))
     .expect("the tick's accounts are all given")
 }
@@ -563,7 +568,7 @@ mod tests {
     #[test]
     fn a_hand_cranked_tick_is_the_round_s_own() {
         let ix = tick_instruction(1, 9);
-        let task = roulette::utils::round::tick_instruction(&table_of(1), &bettors_of(1), 9);
+        let task = roulette::utils::round::tick_instruction(&table_of(1), &bettors_of(1), &seated_of(1), 9);
         assert_eq!(number(&ix), 25);
         assert_eq!(ix.data, task.data);
         let here: Vec<_> = ix.accounts.iter().map(|m| (m.pubkey, m.is_signer, m.is_writable)).collect();

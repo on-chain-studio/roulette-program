@@ -7,7 +7,7 @@ use casino_core::permission;
 use casino_core::{pda, receipt, CoreError};
 use roulette_engine::MAX_BETS;
 
-use crate::constants::{BETTING_SECS, PRIVATE_CASINO};
+use crate::constants::PRIVATE_CASINO;
 use crate::error::GameError;
 use crate::instructions::request_bet::PlaceBet;
 use crate::state::analytics::Analytics;
@@ -17,10 +17,10 @@ use crate::state::Config;
 use crate::utils::{layout, round};
 
 /// Turns a settled stake into a spin in the table's round, waiting for the table's ball. The
-/// table's first bet makes the table (public) and its list of bettors (private); a bet at a table
-/// with no round open opens one, `BETTING_SECS` long, and schedules the task that closes it; any
-/// other bet joins the round open, until its deadline. A bet once the window has shut, or while
-/// the ball is in the air, is refused — and the vault unwinds the settle with it, so the player is
+/// table's first bet makes the table (public) and its list of bettors (private); a bet at a still
+/// wheel starts it, opening a round `BETTING_SECS` long and scheduling the task that runs it; any
+/// other bet joins the round open, until its deadline. A bet once the window has shut, while the
+/// ball is in the air or while the last one is on show before the next round, is refused — and the vault unwinds the settle with it, so the player is
 /// charged nothing and bets on the next round. The ball comes from the round's own VRF request, so
 /// a failed request cannot unwind a bet that is already paid for.
 ///
@@ -220,54 +220,28 @@ impl ResolveBet {
         permission_program: &AccountInfo,
         spin_account: &AccountInfo,
     ) -> Result<u64, ProgramError> {
-        let id = Table::seeds(self.table_id);
-        let table_bump = pda::validate(program_id, table_account, &[b"table", &id])?;
-        let bettors_bump = pda::validate(program_id, bettors_account, &[b"bettors", &id])?;
-        if *bettors_permission.address() != permission::address(bettors_account.address()) {
-            return Err(CoreError::InvalidPDA.into());
-        }
-
-        // Made once per table and kept: the house sponsors both, as it does the spins. The table
-        // has no permission — everyone at the wheel reads it — and the list has one from birth.
-        if table_account.data_len() == 0 {
-            create_ephemeral_account(
-                house, table_account, ephemeral_vault, magic_program, Table::SIZE as u32,
-                &[house_seeds, &[b"table", &id, &[table_bump]]],
-            )?;
-            let mut data = table_account.try_borrow_mut_data()?;
-            data[..Table::SIZE].copy_from_slice(bytemuck::bytes_of(&Table::new(self.table_id)));
-        }
-        let bettors_seeds: &[&[u8]] = &[b"bettors", &id, &[bettors_bump]];
-        if bettors_account.data_len() == 0 {
-            create_ephemeral_account(
-                house, bettors_account, ephemeral_vault, magic_program, Bettors::SIZE as u32,
-                &[house_seeds, bettors_seeds],
-            )?;
-            let mut data = bettors_account.try_borrow_mut_data()?;
-            data[..Bettors::SIZE].copy_from_slice(bytemuck::bytes_of(&Bettors::new(self.table_id)));
-        }
-        if bettors_permission.data_len() == 0 {
-            permission::create_ephemeral(
-                permission_program, bettors_account, bettors_seeds, bettors_permission,
-                house, house_seeds, ephemeral_vault, magic_program, bettors_members(), MEMBER_READ,
-            )?;
-        }
+        // Made once per table and kept. The table has no permission — everyone at the wheel reads
+        // it — and the list has one from birth.
+        round::make_wheel(
+            program_id, self.table_id, table_account, bettors_account, bettors_permission, None, house, house_seeds,
+            ephemeral_vault, magic_program, permission_program,
+        )?;
 
         let t = Table::load_mut(table_account)?;
         let b = Bettors::load_mut(bettors_account)?;
         let now = unix_timestamp()?;
         match t.phase() {
-            Phase::Landed => {
-                // The first bet since the last ball: a new round, and the task that closes it.
-                t.round = t.round.checked_add(1).ok_or(ProgramError::ArithmeticOverflow)?;
-                t.phase = Phase::Betting as u8;
-                t.deadline = now + BETTING_SECS;
-                t.bettors = 0;
-                b.round = t.round;
-                b.count = 0;
-                round::schedule_tick(house, house_seeds, magic_context, magic_program, table_account.address(), bettors_account.address(), t.round)?;
+            // A still wheel — nobody seated, or its task ran out — starts with this bet: a new
+            // round, and the task that runs it.
+            Phase::Landed if t.stopped(now) => {
+                let round = t.open(b, now)?;
+                round::schedule_tick(
+                    house, house_seeds, magic_context, magic_program, table_account.address(), bettors_account.address(),
+                    &round::seated_key(self.table_id), round,
+                )?;
             }
             Phase::Betting if now < t.deadline => {}
+            // The ball is in the air, or on show before the next round: that round takes the bet.
             _ => return Err(GameError::BettingClosed.into()),
         }
         if b.round != t.round {
