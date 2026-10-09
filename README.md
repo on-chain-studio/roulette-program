@@ -53,7 +53,7 @@ end, and a table with no chip is refused. `scripts/tables.json`:
 | `["config"]` | The shelf of tables — public. Grows, never shrinks. |
 | `["house"]` | Payer inside the rollup (spin rent + VRF); owns the house ledger (the payout float). Delegated. |
 | `["analytics"]` | Lifetime counters, written only by settle callbacks: SOL taken in, spins placed and collected per table, payouts per mint, and (after them, on an account made or grown since) stakes per mint. Delegated; its TEE permission names the program, the vault, the analytics readers (dev and ops keys) and the casino floor. |
-| `["spin", user]` | The player's spin, **ephemeral** and reused: created by the first stake's settle callback, marked collected by the payout's. Carries its layout, its table's terms copied at purchase, a generation, the seed and the pocket, and ends in the casino floor's trailer: `[Spin 408][terms 72][trailer 136]`, 616 bytes. **Private**: its TEE permission names the player, the vault and the casino floor. Its head (up to `generation`) never moves; a spin left at another size — a 480-byte one from before the trailer — is resized in place by the next bet, the house sponsoring the difference. |
+| `["spin", user]` | The player's spin, **ephemeral** and reused: created by the first stake's settle callback, marked collected by the payout's. Carries its layout, its table's terms copied at purchase, a generation, the seed and the pocket, and ends in the casino floor's trailer: `[Spin 408][terms 72][trailer 344]`, 824 bytes. **Private**: its TEE permission names the player, the vault and the casino floor. Its head (up to `generation`) never moves; a spin left at another size — 480 bytes from before the trailer, 616 from the trailer's first layout — is resized in place by the next bet, the house sponsoring the difference. |
 
 ## The flow
 
@@ -71,17 +71,21 @@ spin can be paid out by anyone, to its player.
 ## The floor's view
 
 The casino floor seats players at any game without linking the game's crate: every game's play
-account ends in the same 136-byte `casino_core::observe::Observable` trailer, and the floor reads
-it off the game-owned account, so what it shows is what the game wrote. Roulette's is the last
-136 bytes of the spin:
+account ends in the same 344-byte `casino_core::observe::Observable` trailer (layout 2, magic
+`OBSERVE2`), and the floor reads it off the game-owned account, so what it shows is what the game
+wrote. It holds what an onlooker at the table would see: the chips, the ball, the payout. Roulette's
+is the last 344 bytes of the spin:
 
 | field | roulette |
 | --- | --- |
 | `kind` | `KIND_ROULETTE` (2) |
 | `status` | `PENDING` from the stake's settle, `RESULT` when the ball lands, `SETTLED` when paid |
-| `generation`, `round`, `config_id` | the spin's generation, always 0, the table |
+| `generation`, `round`, `config_id` | the spin's generation (private: the floor never copies it out), always 0, the table |
+| `stake` | the layout's total, in the table's units (lamports on a SOL table) |
+| `paid` | 0 until the ball lands; then what the layout returns on that pocket, stake included, priced by the same `request_collect::payout` the collect uses; at `SETTLED`, what the collect paid — the same number |
 | `observer` | the station watching this bet, or zero |
 | `result` | `[0..32]` the seed, `[32]` the pocket (255 before the first ball); the last ball stays on show until the next lands |
+| `bet` | `[0]` the number of bets, then each in the order placed as `observe::BET_SIZE` (11) bytes: kind, `a`, `b`, the amount as a little-endian u64 — the engine's `read_layout` bytes; at most 16, 177 bytes |
 
 The observer is per bet, never sticky. A seated player's client names the station as one extra
 account after the vault settle's own (the vault forwards a settle's trailing accounts to
@@ -134,16 +138,20 @@ on a fixed player:
 | instruction | CU |
 | --- | --- |
 | `request_bet`, 3 bets / 16 bets | 21,287 / 26,991 (the vault's own work not included) |
-| `resolve_bet`, reusing the spin, 3 / 16 bets | 17,693 / 21,345 |
-| `resolve_bet`, reusing the spin, 3 bets, a station named | 17,829 |
-| `resolve_bet`, creating the spin, 3 bets | 22,198 |
-| `callback_reveal`, unwatched / watched without the publish accounts | 5,775 / 5,778 |
-| `callback_reveal`, watched, scheduling the publish | 17,030 |
-| `resolve_collect` | 10,575–10,700 |
+| `resolve_bet`, reusing the spin, 3 / 16 bets | 17,811 / 21,620 |
+| `resolve_bet`, reusing the spin, 3 bets, a station named | 17,947 |
+| `resolve_bet`, creating the spin, 3 bets | 22,317 |
+| `callback_reveal`, unwatched, 2 / 16 bets | 6,048 / 7,045 |
+| `callback_reveal`, watched without the publish accounts, 2 bets | 6,051 |
+| `callback_reveal`, watched, scheduling the publish, 2 bets | 17,222 |
+| `resolve_collect`, 2 bets | 10,401–10,526 |
 | `sync_analytics_permission` | 6,468 |
 
 Most of a publish is casino-core's: it derives the floor executor and the player's floor link by
 PDA search on every call. The house is checked against `constants::HOUSE` rather than searched for.
+Pricing the payout for the floor is what layout 2 adds to the callback: about 270 CU for two bets
+and 70 for each bet more. `payout` folds the engine's returns over the spin's bets where they lie,
+with no copy and no allocation, and only a spin with a trailer runs it there.
 
 Each PDA search costs about 1,500 CU per bump it tries, so another player's numbers move by
 multiples of that.
@@ -200,12 +208,14 @@ What the deployed accounts need once this branch is deployed, each signed by the
    account is home, so do it when nobody is playing.
 
 Spins need nothing: their permissions already name the floor, and the next bet (or
-`upgrade-permissions`) adds any member the program names later. Each spin is grown from 480 to
-616 bytes by its next bet, the house paying the rent on the 136 bytes.
+`upgrade-permissions`) adds any member the program names later. Each spin is grown to 824 bytes by
+its next bet — from 480, or from 616 if it was bet on under the trailer's first layout — the house
+paying the rent on the difference. A spin left at 480 or 616 still reveals and collects; the floor
+sees nothing of it until then.
 
-The trailer build (`casino_core::observe`) needs casino-core past `c71eff8`: the lockfiles must be
-moved to the casino-core commit that carries `observe` once it is on GitHub, before the deploy.
-The build is 246,472 bytes, within the 330,000 the program account holds.
+The trailer's second layout needs casino-core `948453d` (`OBSERVE2`): the lockfiles are at
+`b0b6b5c`, which has the first, and must be moved to `948453d` before the deploy. The build is
+246,432 bytes, within the 330,000 the program account holds.
 
 ## Keys and hooks
 
