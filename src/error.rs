@@ -16,6 +16,13 @@ pub enum GameError {
     BetOutOfLimits     = 13,
     /// Some pocket would return more than the table lets one spin pay.
     PayoutTooLarge     = 14,
+    /// The table is not taking bets: its ball is in the air, or the round's window has shut and
+    /// the ball is about to be thrown. The next round opens once it lands.
+    BettingClosed      = 15,
+    /// The round has as many players as one ball may be thrown for.
+    TableFull          = 16,
+    /// A spin at a table's round is paid on the table's ball; it cannot draw one of its own.
+    TableSpin          = 17,
 }
 
 impl From<GameError> for ProgramError {

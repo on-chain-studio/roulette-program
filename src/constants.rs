@@ -22,6 +22,34 @@ pub const PRIVATE_CASINO: Pubkey = Pubkey::from_str_const("EzQPZpLj8DccG7M7VCyr9
 pub const HOUSE: Pubkey = Pubkey::from_str_const("3ruv8H1UiA42NxZSneKzM2BNfFhxGV241Ca7QULysDCe");
 pub const HOUSE_BUMP: u8 = 253;
 
+/// `["identity"]` and its bump, written out like the house: the program's VRF identity, which the
+/// round's task names when it is scheduled and the tick checks rather than searches for.
+pub const IDENTITY: Pubkey = Pubkey::from_str_const("HzWS4JAyhZESRGdmB7xEsG99JDhthnQ7JDZnkRDwXcin");
+pub const IDENTITY_BUMP: u8 = 253;
+
+/// The oracle queue a table's round asks for its ball on: the rollup's, as every client's reveal
+/// names it. Fixed, because the round's task is scheduled by whoever bets first and must not take
+/// a queue from them; a hand-cranked `Tick` may name another.
+pub const ORACLE_QUEUE: Pubkey = Pubkey::from_str_const("5hBR571xnXppuCPveTrctfTU7tJLSN94nq7kv7FRK5Tc");
+pub const SLOT_HASHES: Pubkey = Pubkey::from_str_const("SysvarS1otHashes111111111111111111111111111");
+
+/// How long a table takes bets once a round is open: the first bet opens it, and every bet at the
+/// table in this time rides the same ball. Long enough for the players round the wheel to see the
+/// first chips go down and put theirs beside them; short enough that the first one is not kept
+/// waiting.
+pub const BETTING_SECS: i64 = 15;
+
+/// How long the ball may stay in the air before the oracle is asked again. An answer usually
+/// lands within a couple of seconds.
+pub const SPIN_TIMEOUT_SECS: i64 = 10;
+
+/// The round's task: fired every `TICK_MS`, at most `TICK_ITERATIONS` times. It closes the
+/// betting at the first fire past the deadline (so up to a second late), asks the oracle again
+/// while the ball does not land, and cancels itself at the first fire after it has. Ninety fires
+/// cover the window and seven more asks; a round outliving them waits for a hand-cranked `Tick`.
+pub const TICK_MS: u64 = 1_000;
+pub const TICK_ITERATIONS: u64 = 90;
+
 /// Who the analytics permission names: the program and the vault, which are top-level over the
 /// settles that write the counters, then the analytics readers and the casino floor. `initialize`
 /// creates the permission with these; `sync_analytics_permission` brings a live one back to them.
@@ -55,6 +83,15 @@ mod tests {
     #[test]
     fn the_house_constants_agree_with_their_derivation() {
         assert_eq!(Pubkey::find_program_address(&[b"house"], &crate::ID), (HOUSE, HOUSE_BUMP));
+        assert_eq!(Pubkey::find_program_address(&[b"identity"], &crate::ID), (IDENTITY, IDENTITY_BUMP));
+    }
+
+    #[test]
+    fn a_round_s_task_outlasts_its_window() {
+        // The betting window and at least a few re-asks of the oracle fit in the task's fires.
+        let covered = (TICK_ITERATIONS - 1) * TICK_MS / 1_000;
+        assert!(covered as i64 >= BETTING_SECS + 3 * SPIN_TIMEOUT_SECS);
+        assert!(TICK_MS > 0, "the scheduler refuses an interval of zero");
     }
 
     #[test]

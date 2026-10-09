@@ -70,7 +70,12 @@ pub struct Spin {
     pub number:        u8,
     /// Bets in the layout. Only this many of `bets` are meaningful.
     pub count:         u8,
-    pub _pad:          [u8; 6],
+    pub _pad:          [u8; 2],
+    /// The table's round this layout joined, whose ball it is paid on; 0 for a spin bought
+    /// before tables had rounds, which draws its own ball (`RequestReveal`). Bytes every spin
+    /// wrote as zero before, so an older spin reads as one of those. A round a second at the
+    /// least: four billion of them outlast the program.
+    pub round:         u32,
     /// The randomness the ball landed by, kept so anyone can re-derive the pocket.
     pub seed:          [u8; 32],
     pub bets:          [Bet; MAX_BETS],
@@ -101,6 +106,7 @@ const _: () = assert!(core::mem::offset_of!(Spin, user) == core::mem::offset_of!
 const _: () = assert!(core::mem::offset_of!(Spin, status) == core::mem::offset_of!(Head, status));
 const _: () = assert!(core::mem::offset_of!(Spin, generation) == core::mem::offset_of!(Head, generation));
 const _: () = assert!(core::mem::offset_of!(Spin, stake) == size_of::<Head>());
+const _: () = assert!(core::mem::offset_of!(Spin, round) == 116);
 
 impl Spin {
     pub const SIZE: usize = size_of::<Self>();

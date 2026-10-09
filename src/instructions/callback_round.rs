@@ -1,0 +1,104 @@
+use borsh::{BorshDeserialize, BorshSerialize};
+use casino_core::chain::*;
+use casino_core::{observe, pda, vrf, CoreError};
+
+use crate::constants::{HOUSE, HOUSE_BUMP};
+use crate::instructions::request_collect::payout;
+use crate::state::spin::{Spin, SpinStatus};
+use crate::state::table::{Phase, Table};
+
+/// The VRF oracle's answer for a table's round: 32 bytes of randomness signed by the VRF identity
+/// scoped to this program. The ball lands on the table — its number, its seed, the history — and
+/// on every spin in the round, each priced as the collect will price it; then the house schedules
+/// the floor's publish of each spin a station watches.
+///
+/// One spin can never keep the ball off the others: a spin that is no longer in this round (closed
+/// by the admin since, or anything that is not a spin of this table's round still waiting) is
+/// passed over, and the round lands for the rest. The round itself must be the one in the air, so
+/// a late or repeated answer is refused whole.
+/// Accounts: [vrf_identity (signer), table, house, magic_context, magic_program, spins…]
+#[derive(BorshDeserialize, BorshSerialize)]
+pub struct CallbackRound {
+    pub randomness: [u8; 32],
+    /// The round this seed was asked for, echoed from the request's callback args.
+    pub round: u64,
+}
+
+impl CallbackRound {
+    #[inline(always)]
+    pub fn process<'a>(&self, vrf_identity: &AccountInfo, table_account: &AccountInfo, rest: &[AccountInfo]) -> ProgramResult {
+        let program_id = &crate::ID;
+
+        if !vrf_identity.is_signer() || *vrf_identity.address() != vrf::scoped_identity(program_id) {
+            return Err(ProgramError::MissingRequiredSignature);
+        }
+        // The tick that asked named the house, the Magic context and the Magic program first; the
+        // house signs for the publishes, so it has to be the house.
+        if !observe::can_publish(&HOUSE, rest) {
+            return Err(CoreError::InvalidPDA.into());
+        }
+        let (publish, spins) = rest.split_at(3);
+
+        let t = Table::load_mut(table_account)?;
+        pda::validate(program_id, table_account, &[b"table", &Table::seeds(t.id)])?;
+        if t.phase() != Phase::Spinning || t.round != self.round {
+            return Err(CoreError::WrongStatus.into());
+        }
+        let number = t.land(&self.randomness, unix_timestamp()?);
+        let (table_id, round) = (t.id, t.round);
+
+        for spin_account in spins {
+            self.land(program_id, spin_account, table_id, round, number, publish)?;
+        }
+        Ok(())
+    }
+
+    /// The ball, on one spin of the round, and its publish if a station watches it. A spin that
+    /// is not this round's, waiting at this table, is left as it is.
+    #[inline(always)]
+    fn land(
+        &self,
+        program_id: &Pubkey,
+        spin_account: &AccountInfo,
+        table_id: u64,
+        round: u64,
+        number: u8,
+        publish: &[AccountInfo],
+    ) -> ProgramResult {
+        // Owned by this program and reading as a spin at this layout: only `resolve_bet` writes
+        // one, at the player's PDA, so the address needs no search.
+        if !spin_account.owned_by(program_id) {
+            return Ok(());
+        }
+        let Ok(spin) = Spin::load_mut(spin_account) else { return Ok(()) };
+        if spin.table_id != table_id || spin.round as u64 != round || spin.status != SpinStatus::Bought as u64 {
+            return Ok(());
+        }
+        // What the layout returns there, as the collect will price it. It cannot overflow — the
+        // table bounded the layout's worst pocket when it was placed — and were it ever to, this
+        // spin alone would wait for the admin while the round lands for the rest.
+        let last = spin.number;
+        spin.number = number;
+        let Ok(paid) = payout(spin) else {
+            spin.number = last;
+            return Ok(());
+        };
+        spin.seed = self.randomness;
+        spin.status = SpinStatus::Rolled as u64;
+
+        let Some(mut trailer) = Spin::observable(spin_account) else { return Ok(()) };
+        trailer.status = observe::RESULT;
+        trailer.round = round;
+        trailer.result = Spin::shown(&self.randomness, number);
+        trailer.paid = paid;
+        trailer.write(spin_account)?;
+
+        if trailer.observer == [0; 32] {
+            return Ok(());
+        }
+        observe::schedule_publish(
+            program_id, &publish[0], &[b"house", &[HOUSE_BUMP]], &publish[1], &publish[2],
+            spin_account, &trailer.observer, &spin.user,
+        )
+    }
+}

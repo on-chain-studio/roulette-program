@@ -207,6 +207,31 @@ fn the_wire_discriminators_never_move() {
     assert_eq!(ix::ADD_CALLER, 22);
     assert_eq!(ix::UPGRADE_PERMISSIONS, 23);
     assert_eq!(ix::SYNC_ANALYTICS_PERMISSION, 24);
+    // A table's round: the task's crank, and the VRF callback the crank's request names.
+    assert_eq!(ix::TICK, 25);
+    assert_eq!(ix::CALLBACK_ROUND, 26);
+}
+
+#[test]
+fn the_table_is_read_by_offset() {
+    // `["table", id]` is public, and every client at the wheel reads it by these offsets.
+    use core::mem::offset_of;
+    use roulette::state::table::{Bettors, Phase, Table, HISTORY, MAX_BETTORS};
+    assert_eq!(Table::SIZE, 120);
+    assert_eq!(
+        [
+            offset_of!(Table, discriminator), offset_of!(Table, version), offset_of!(Table, id), offset_of!(Table, round),
+            offset_of!(Table, deadline), offset_of!(Table, landed_at), offset_of!(Table, phase), offset_of!(Table, number),
+            offset_of!(Table, bettors), offset_of!(Table, history_len), offset_of!(Table, seed), offset_of!(Table, history),
+        ],
+        [0, 8, 16, 24, 32, 40, 48, 49, 50, 51, 56, 88]
+    );
+    assert_eq!((HISTORY, MAX_BETTORS), (32, 12));
+    assert_eq!((Phase::Landed as u8, Phase::Betting as u8, Phase::Spinning as u8), (0, 1, 2));
+    assert_eq!((roulette::state::table::DISCRIMINATOR, roulette::state::table::VERSION), (5, 1));
+    assert_eq!(Bettors::SIZE, 40 + 32 * 12);
+    // The spin's round sits where every spin before it wrote zeros.
+    assert_eq!(offset_of!(roulette::state::spin::Spin, round), 116);
 }
 
 mod wire {
@@ -220,7 +245,7 @@ mod wire {
 
     #[test]
     fn the_reserved_and_unused_numbers_reach_nothing() {
-        for unused in [0, 15, 25, 255] {
+        for unused in [0, 15, 27, 255] {
             assert!(Roulette::instruction(&input(unused, &[])).is_err(), "{unused} was answered");
         }
         assert!(Roulette::instruction(&[17, 0, 0, 0]).is_err(), "a short tag was answered");
@@ -269,6 +294,21 @@ mod wire {
             panic!("21 did not reach resolve_collect");
         };
         assert_eq!(collect.args.human.to_bytes(), human);
+    }
+
+    #[test]
+    fn the_round_s_answer_and_its_tick_carry_the_round() {
+        // The oracle calls 26 with its 32 bytes, then the round the tick asked for, little-endian;
+        // the task calls 25 with the round.
+        let arguments = [&[6u8; 32][..], &12u64.to_le_bytes(), &[0xDD; 8]].concat();
+        let RouletteInstruction::CallbackRound(answer) = Roulette::instruction(&input(26, &arguments)).unwrap() else {
+            panic!("26 did not reach callback_round");
+        };
+        assert_eq!((answer.args.randomness, answer.args.round), ([6; 32], 12));
+        let RouletteInstruction::Tick(tick) = Roulette::instruction(&input(25, &13u64.to_le_bytes())).unwrap() else {
+            panic!("25 did not reach tick");
+        };
+        assert_eq!(tick.args.round, 13);
     }
 
     #[test]

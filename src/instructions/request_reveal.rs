@@ -2,11 +2,14 @@ use borsh::{BorshDeserialize, BorshSerialize};
 use casino_core::chain::*;
 use casino_core::{observe, pda, vrf, CoreError};
 
+use crate::error::GameError;
 use crate::state::spin::{Spin, SpinStatus};
 
-/// Asks the VRF for the ball. Permissionless and retryable (from `Bought` *or* `Requested`), so a
-/// dropped oracle callback cannot strand a paid bet — anyone may re-fire it, and the house pays
-/// either way.
+/// Asks the VRF for the ball of a spin bought before tables had rounds (`round` 0): what such a
+/// spin, left unrevealed across the upgrade, is finished by. A spin in a table's round is paid on
+/// the table's ball, and is refused here. Permissionless and retryable (from `Bought` *or*
+/// `Requested`), so a dropped oracle callback cannot strand a paid bet — anyone may re-fire it,
+/// and the house pays either way.
 ///
 /// When a casino floor station watches this bet, the callback is also handed the house, the Magic
 /// context and the Magic program, which is what it needs to schedule the floor's publish.
@@ -38,6 +41,9 @@ impl RequestReveal {
             let spin = Spin::load_mut(spin_account)?;
             if spin.user != user.address().to_bytes() {
                 return Err(CoreError::Unauthorized.into());
+            }
+            if spin.round != 0 {
+                return Err(GameError::TableSpin.into());
             }
             if spin.status != SpinStatus::Bought as u64 && spin.status != SpinStatus::Requested as u64 {
                 return Err(CoreError::WrongStatus.into());

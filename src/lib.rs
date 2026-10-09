@@ -3,19 +3,25 @@
 //!
 //! Everything below the game — the chain, the vault, MagicBlock, the VRF, the treasury
 //! instructions — is `casino-core`, shared with the other games on the shelf. What is here is
-//! roulette: the shelf of tables and the player's spin.
+//! roulette: the shelf of tables, the wheel at each, and the player's spin.
 //!
 //! ## The flow
 //!
+//! One wheel per table, one ball per round, and every layout bet at the table in that round is
+//! paid on it:
+//!
 //! ```text
-//! RequestBet ─ settle ─▶ layout on the spin (Bought)
-//! RequestReveal ──▶ Requested ── VRF ──▶ the ball lands (Rolled)    (permissionless, retryable)
+//! RequestBet ─ settle ─▶ layout on the spin (Bought), in the table's round
+//!                        (the first bet opens the round and schedules its Tick)
+//! Tick at the deadline ──▶ betting closed (Spinning) ── VRF ──▶ CallbackRound:
+//!                          the ball lands on the table and on every spin in the round (Rolled)
 //! RequestCollect ─ settle ─▶ paid, spin Collected                    (a loss is an empty receipt)
 //! ```
 //!
-//! The whole layout is committed and paid for before the ball can be asked for, and the ball is
-//! a single seed the player has no say in, so there is nothing to choose once it lands: collecting
-//! is the only move left, and anyone may make it.
+//! The whole layout is committed and paid for before the betting closes and the ball is asked
+//! for, and the ball is a single seed nobody has a say in, so there is nothing to choose once it
+//! lands: collecting is the only move left, and anyone may make it. A spin bought before tables
+//! had rounds still draws its own ball (`RequestReveal`, `CallbackReveal`).
 
 use solarium::prelude::*;
 #[cfg(not(target_arch = "wasm32"))]
@@ -44,12 +50,16 @@ pub mod instructions {
 
     pub mod upgrade_permissions;
     pub mod sync_analytics_permission;
+
+    pub mod tick;
+    pub mod callback_round;
 }
 
 pub mod state;
 
 pub mod utils {
     pub mod layout;
+    pub mod round;
 }
 
 // Each discriminator is the little-endian u64 an instruction starts with: dense, append-only,
@@ -314,8 +324,9 @@ impl Roulette {
         )?)
     }
 
-    /// The vault's settle callback for a stake. A seated player's settle names the casino floor
-    /// station after the named accounts; `rest` is that, or nothing.
+    /// The vault's settle callback for a stake: the layout joins the table's round. A seated
+    /// player's settle names the casino floor station after the named accounts; `rest` is that,
+    /// or nothing.
     #[instruction(discriminator = 17)]
     pub fn resolve_bet<'a>(
         &self,
@@ -329,6 +340,10 @@ impl Roulette {
         analytics: &mut Account<'a>,
         spin_permission: &mut Account<'a>,
         permission_program: &Account<'a>,
+        table: &mut Account<'a>,
+        bettors: &mut Account<'a>,
+        bettors_permission: &mut Account<'a>,
+        magic_context: &mut Account<'a>,
         rest: &Remaining<'a>,
         args: resolve_bet::ResolveBet,
     ) -> Result<()> {
@@ -336,10 +351,12 @@ impl Roulette {
             receipt.info.as_view(), vault_authority.info.as_view(), config.info.as_view(), house.info.as_view(), spin.info.as_view(),
             ephemeral_vault.info.as_view(), magic_program.info.as_view(), analytics.info.as_view(),
             spin_permission.info.as_view(), permission_program.info.as_view(),
+            table.info.as_view(), bettors.info.as_view(), bettors_permission.info.as_view(), magic_context.info.as_view(),
             &rest.iter().map(|account| *account.as_view()).collect::<Vec<_>>(),
         )?)
     }
 
+    /// Draws the ball for a spin bought before tables had rounds; a spin at a round is refused.
     #[instruction(discriminator = 18)]
     pub fn request_reveal<'a>(
         &self,
@@ -358,8 +375,9 @@ impl Roulette {
         )?)
     }
 
-    /// The VRF oracle's callback. `rest` is the house, the Magic context and the Magic program
-    /// when a station watches the spin, so the house can schedule the floor's publish.
+    /// The VRF oracle's callback for `request_reveal`. `rest` is the house, the Magic context and
+    /// the Magic program when a station watches the spin, so the house can schedule the floor's
+    /// publish.
     #[instruction(discriminator = 19)]
     pub fn callback_reveal<'a>(
         &self,
@@ -462,6 +480,49 @@ impl Roulette {
     ) -> Result<()> {
         Ok(sync_analytics_permission::SyncAnalyticsPermission.process(
             admin.info.as_view(), analytics.info.as_view(), permission.info.as_view(), permission_program.info.as_view(),
+        )?)
+    }
+
+    /// The table's round running itself: the task its first bet scheduled fires this every
+    /// second. At the deadline it closes the betting and asks the VRF for the ball; it asks
+    /// again while the ball does not land; once it has, it cancels itself. Permissionless, so
+    /// anyone may crank a round whose task has run out.
+    #[instruction(discriminator = 25)]
+    pub fn tick<'a>(
+        &self,
+        table: &mut Account<'a>,
+        bettors: &Account<'a>,
+        house: &mut Account<'a>,
+        magic_context: &mut Account<'a>,
+        magic_program: &Account<'a>,
+        identity: &Account<'a>,
+        oracle_queue: &mut Account<'a>,
+        slot_hashes: &Account<'a>,
+        system_program: &Account<'a>,
+        vrf_program: &Account<'a>,
+        args: tick::Tick,
+    ) -> Result<()> {
+        Ok(args.process(
+            table.info.as_view(), bettors.info.as_view(), house.info.as_view(), magic_context.info.as_view(),
+            magic_program.info.as_view(), identity.info.as_view(), oracle_queue.info.as_view(), slot_hashes.info.as_view(),
+            system_program.info.as_view(), vrf_program.info.as_view(),
+        )?)
+    }
+
+    /// The VRF oracle's callback for a table's round: the ball lands on the table and on every
+    /// spin in the round. `rest` is the house, the Magic context and the Magic program, then the
+    /// round's spins.
+    #[instruction(discriminator = 26)]
+    pub fn callback_round<'a>(
+        &self,
+        vrf_identity: &Signer<'a>,
+        table: &mut Account<'a>,
+        rest: &Remaining<'a>,
+        args: callback_round::CallbackRound,
+    ) -> Result<()> {
+        Ok(args.process(
+            vrf_identity.info.as_view(), table.info.as_view(),
+            &rest.iter().map(|account| *account.as_view()).collect::<Vec<_>>(),
         )?)
     }
 }

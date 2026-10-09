@@ -517,7 +517,7 @@ fn only_the_admin_adds_a_caller() {
 #[test]
 #[ignore = "needs cargo build-sbf"]
 fn the_reserved_and_unknown_numbers_are_refused() {
-    for number in [0u64, 15, 25, 99] {
+    for number in [0u64, 15, 27, 99] {
         let result = mollusk().process_instruction(&Instruction::new_with_bytes(program(), &number.to_le_bytes(), vec![]), &[]);
         assert!(result.raw_result.is_err(), "instruction {number} answered something");
     }
