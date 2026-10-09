@@ -1,6 +1,6 @@
 //! One real spin on devnet, end to end, the way a browser client plays one: the player's ledger
 //! funded and in session on the rollup, a session key signing every move, the layout settled onto
-//! the spin, the ball revealed, and the collect that pays it.
+//! the spin in the table's round, the table's ball, and the collect that pays it.
 
 use anyhow::{bail, Result};
 use casino_core::ids::{PERMISSION_PROGRAM, VAULT_PROGRAM, VRF_PROGRAM};
@@ -14,13 +14,22 @@ use roulette::instructions::resolve_bet::ResolveBet;
 use roulette::instructions::resolve_collect::ResolveCollect;
 use roulette::state::config::TableConfig;
 use roulette::state::spin::{self, Spin, SpinStatus};
+use roulette::state::table::{Phase, Table};
 use roulette_engine::{DOZEN, RED_BET, STRAIGHT};
 
-use crate::{analytics, config, generated, house, identity, spin_of, Roulette};
+use crate::{analytics, bettors_of, config, generated, house, identity, spin_of, table_of, wheel, Roulette};
 
 const BOUGHT: u64 = SpinStatus::Bought as u64;
 const ROLLED: u64 = SpinStatus::Rolled as u64;
 const COLLECTED: u64 = SpinStatus::Collected as u64;
+
+/// Seconds past a round's deadline after which its task is taken for lost and the tick cranked.
+const STUCK_SECS: i64 = 5;
+
+/// This machine's clock, in unix seconds: near enough the rollup's to judge a deadline by.
+fn now() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
+}
 
 fn built(result: solarium_client::result::Result<Instruction>) -> Result<Instruction> {
     result.map_err(|e| anyhow::anyhow!("{e}"))
@@ -52,6 +61,7 @@ impl Round<'_, '_> {
         self.player.until(label, async || Ok(self.spin().await?.filter(|s| s.status == status))).await
     }
 
+    /// Bets the layout into the table's round: the round open, or a new one this bet opens.
     async fn bet(&self, table: u64, bets: Vec<PlaceBet>) -> Result<()> {
         let (user, session) = (self.user(), self.player.session.pubkey());
         let request = built(generated::Roulette::request_bet_instruction(
@@ -59,19 +69,68 @@ impl Round<'_, '_> {
             Treasury::house::<Roulette>().ledger, MAGIC_CONTEXT, RequestBet { table_id: table, bets: bets.clone() },
         ))?;
         // The spin's permission rides along: the settle callback makes the spin private to the
-        // wallet the moment it carries a layout. No floor station follows it: this player is not
-        // seated, so the bet clears any observer an earlier one left.
+        // wallet the moment it carries a layout. So do the table's wheel, its private list of the
+        // round's spins and that list's permission, which the table's first bet makes. No floor
+        // station follows them: this player is not seated, so the bet clears any observer an
+        // earlier one left.
         let resolve = built(generated::Roulette::resolve_bet_instruction(
             self.player.receipt(), vault::authority(), config(), house(), spin_of(&user), EPHEMERAL_VAULT, MAGIC_PROGRAM,
-            analytics(), permission::address(&spin_of(&user)), PERMISSION_PROGRAM, [],
+            analytics(), permission::address(&spin_of(&user)), PERMISSION_PROGRAM, table_of(table), bettors_of(table),
+            permission::address(&bettors_of(table)), MAGIC_CONTEXT, [],
             ResolveBet { human: user, table_id: table, consenter: session, bets },
         ))?;
         self.player.play(&self.at, &[request, self.player.settle::<Roulette>(resolve)]).await?;
         Ok(())
     }
 
-    /// Asks the oracle for the ball and waits for it to land. Permissionless and retryable, and its
-    /// own transaction, so a VRF request that fails unwinds nothing paid for.
+    /// Bets, or waits out the ball in the air and bets on the next round: a table refuses bets
+    /// from its betting deadline until the ball lands.
+    async fn join(&self, table: u64, bets: Vec<PlaceBet>) -> Result<()> {
+        for _ in 0..40 {
+            match self.wheel(table).await? {
+                Some(t) if t.phase() == Phase::Spinning || (t.phase() == Phase::Betting && now() >= t.deadline) => {
+                    println!("  … round {} is closed, the ball in the air: waiting for the next", t.round);
+                    self.crank_if_stuck(table, &t).await;
+                    casino_ops::sleep(1_000).await;
+                }
+                _ => return self.bet(table, bets).await,
+            }
+        }
+        bail!("table {table} never took bets")
+    }
+
+    async fn wheel(&self, table: u64) -> Result<Option<Table>> {
+        wheel(&self.at, table).await
+    }
+
+    /// The round's own task closes it and asks for its ball. A round well past its deadline has
+    /// lost its task, and is cranked by hand: `Tick` is permissionless.
+    async fn crank_if_stuck(&self, table: u64, t: &Table) {
+        if t.phase() != Phase::Landed && now() >= t.deadline + STUCK_SECS {
+            let tick = crate::tick_instruction(table, t.round);
+            if self.player.play(&self.at, &[tick]).await.is_ok() {
+                println!("  ⚙  cranked round {}'s tick by hand", t.round);
+            }
+        }
+    }
+
+    /// Waits for the table's ball to land on the spin.
+    async fn ball(&self, table: u64, label: &str) -> Result<Spin> {
+        for _ in 0..120 {
+            if let Some(spin) = self.spin().await?.filter(|s| s.status == ROLLED) {
+                return Ok(spin);
+            }
+            if let Some(t) = self.wheel(table).await? {
+                self.crank_if_stuck(table, &t).await;
+            }
+            casino_ops::sleep(750).await;
+        }
+        bail!("{label} never landed")
+    }
+
+    /// Asks the oracle for the ball of a spin bought before tables had rounds, and waits for it to
+    /// land. Permissionless and retryable, and its own transaction, so a VRF request that fails
+    /// unwinds nothing paid for.
     async fn reveal(&self, label: &str) -> Result<Spin> {
         let request = built(generated::Roulette::request_reveal_instruction(
             self.user(), house(), spin_of(&self.user()), identity(), VRF_EPHEMERAL_QUEUE, SLOT_HASHES, SYSTEM_PROGRAM,
@@ -103,7 +162,13 @@ impl Round<'_, '_> {
             return Ok(false);
         }
         if spin.status != ROLLED {
-            self.reveal("the leftover spin").await?;
+            // A spin at a table's round lands with the table's ball; one from before rounds draws
+            // its own.
+            if spin.round != 0 {
+                self.ball(spin.table_id, "the leftover spin's ball").await?;
+            } else {
+                self.reveal("the leftover spin").await?;
+            }
         }
         self.collect().await?;
         Ok(true)
@@ -131,16 +196,27 @@ pub async fn play(chain: &Chain, wallet: &Keypair, table: u64, close: bool) -> R
         println!("  ✅ collected a leftover spin from an earlier run");
     }
     let before = player.ledger_at(&round.at).await?.map(|l| l.sol).unwrap_or(0);
-    round.bet(table, bets).await?;
+    round.join(table, bets).await?;
     let spin = round.wait(BOUGHT, "the stake settling").await?;
     println!("  ✅ {} SOL on red, the second dozen and 17 (bet {} on this spin)", sol(spin.stake), spin.generation);
+    if let Some(t) = round.wheel(table).await? {
+        let players = if t.bettors == 1 { "alone so far".to_string() } else { format!("with {} players", t.bettors) };
+        println!("  ✅ in round {} at table {table}, {players}; betting closes in {}s", spin.round, (t.deadline - now()).max(0));
+    }
 
     println!("3. the ball");
-    let spin = round.reveal("the ball").await?;
+    let spin = round.ball(table, "the table's ball").await?;
     let owed = payout(&spin).map_err(|e| anyhow::anyhow!("pricing the spin: {e:?}"))?;
     println!("  ✅ {} — the layout returns {} SOL", spin.number, sol(owed));
     if spin.number != roulette_engine::spin(&spin.seed) {
         bail!("the chain landed {} but the engine derives {} from the same seed", spin.number, roulette_engine::spin(&spin.seed));
+    }
+    match round.wheel(table).await? {
+        Some(t) if t.round == spin.round as u64 && t.number == spin.number && t.seed == spin.seed => {
+            println!("  ✅ the table shows the same ball, for everyone in round {}", t.round);
+        }
+        Some(t) if t.round > spin.round as u64 => println!("  ✅ the table has moved on to round {}", t.round),
+        _ => bail!("the table does not show the ball the spin landed on"),
     }
 
     println!("4. collect");

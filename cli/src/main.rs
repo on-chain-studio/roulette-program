@@ -7,8 +7,9 @@
 //! roulette-ops initialize      re-run initialize alone (grows an analytics account left short)
 //! roulette-ops publish         write scripts/tables.json onto the shelf
 //! roulette-ops verify          read every table back: must match the sheet exactly
-//! roulette-ops play [table]    one real spin end to end on devnet
-//! roulette-ops status | shelf | analytics | spin [player]
+//! roulette-ops play [table]    one real spin end to end on devnet, in the table's round
+//! roulette-ops status | shelf | analytics | spin [player] | table [id]
+//! roulette-ops tick [id]       crank a table's round by hand (permissionless)
 //! roulette-ops add-caller <key> --treasury house | --seed analytics
 //! roulette-ops sync-analytics-permission   the analytics permission back to the program's list
 //! roulette-ops upgrade-permissions [player] a spin's permission up to the program's members
@@ -24,7 +25,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{bail, Context, Result};
 use casino_core::ids::PERMISSION_PROGRAM;
 use casino_core::permission;
-use casino_ops::magicblock::{EPHEMERAL_VAULT, MAGIC_PROGRAM};
+use casino_ops::magicblock::{EPHEMERAL_VAULT, MAGIC_CONTEXT, MAGIC_PROGRAM};
 use casino_ops::ops::Setup;
 use casino_ops::vault::SYSTEM_PROGRAM;
 use casino_ops::{keys, lamports, short, sol, AdminCommand, Chain, Game, Instruction, Net, Ops, Pubkey, Signer};
@@ -34,7 +35,9 @@ use roulette::instructions::initialize::Initialize;
 use roulette::instructions::set_table::SetTable;
 use roulette::state::analytics::{self as analytics_state, Analytics, Intake};
 use roulette::state::config::{TableConfig, SHOWN_IN_ARCADE, SHOWN_IN_CASINO};
+use roulette::instructions::tick::Tick;
 use roulette::state::spin::{self, Spin, NO_NUMBER};
+use roulette::state::table::{self as table_state, Phase, Table as RoundTable};
 use serde::Deserialize;
 
 mod generated {
@@ -72,6 +75,29 @@ pub fn identity() -> Pubkey {
 }
 pub fn spin_of(user: &Pubkey) -> Pubkey {
     pda(&[b"spin", user.as_ref()])
+}
+/// The wheel at table `id`: public.
+pub fn table_of(id: u64) -> Pubkey {
+    pda(&[b"table", &id.to_le_bytes()])
+}
+/// The spins in table `id`'s round: private.
+pub fn bettors_of(id: u64) -> Pubkey {
+    pda(&[b"bettors", &id.to_le_bytes()])
+}
+
+/// The table's wheel as the rollup has it; `None` before its first bet.
+pub async fn wheel(at: &casino_ops::Endpoint, id: u64) -> Result<Option<RoundTable>> {
+    let Some(account) = at.account(&table_of(id)).await? else { return Ok(None) };
+    Ok(casino_ops::decode::<RoundTable>(&account.data).filter(|t| t.discriminator == table_state::DISCRIMINATOR))
+}
+
+/// Table `id`'s `Tick` for `round`, on the accounts its task names. Permissionless.
+pub fn tick_instruction(id: u64, round: u64) -> Instruction {
+    built(generated::Roulette::tick_instruction(
+        table_of(id), bettors_of(id), house(), MAGIC_CONTEXT, MAGIC_PROGRAM, identity(), roulette::constants::ORACLE_QUEUE,
+        roulette::constants::SLOT_HASHES, SYSTEM_PROGRAM, casino_core::ids::VRF_PROGRAM, Tick { round },
+    ))
+    .expect("the tick's accounts are all given")
 }
 
 /// One table as the sheet writes it.
@@ -203,6 +229,19 @@ enum Command {
     /// A player's spin on the rollup; the admin's by default. Private: only that player — or the
     /// admin playing as them — can read it there.
     Spin { player: Option<String> },
+    /// A table's wheel on the rollup: its round, whether it takes bets and until when, its ball
+    /// and the numbers before it. Public.
+    Table {
+        #[arg(default_value_t = 0)]
+        id: u64,
+    },
+    /// Cranks a table's round by hand, for a round whose own task has run out: closes the betting
+    /// past its deadline, or asks for a ball that has not landed. Permissionless; does nothing
+    /// to a round that does not need it. Rollup.
+    Tick {
+        #[arg(default_value_t = 0)]
+        id: u64,
+    },
     /// Admin: drops a stranded spin and returns its rent to the house. Rollup.
     CloseSpin { player: String },
     /// Admin: rewrites the analytics permission to exactly the members the program names — the
@@ -213,7 +252,8 @@ enum Command {
     /// it has. Permissionless; rollup. The admin's spin by default.
     UpgradePermissions { player: Option<String> },
     /// Plays one real spin end to end at the shelf's table at this index: a small layout across
-    /// red, a dozen and a straight-up, the ball, and the collect.
+    /// red, a dozen and a straight-up, in the table's round (opening one if none is open), the
+    /// table's ball, and the collect.
     Play {
         #[arg(default_value_t = 0)]
         table: u64,
@@ -379,8 +419,9 @@ async fn main() -> Result<()> {
             let s = casino_ops::decode::<Spin>(&account.data).filter(|s| s.discriminator == spin::DISCRIMINATOR).context("not a spin")?;
             let status = ["bought", "requested", "rolled", "collected"].get(s.status as usize).copied().unwrap_or("?");
             let number = if s.number == NO_NUMBER { "–".to_string() } else { s.number.to_string() };
+            let round = if s.round == 0 { "its own ball (before rounds)".to_string() } else { format!("round {}", s.round) };
             println!("spin {}  of {}", spin_of(&user), Pubkey::new_from_array(s.user));
-            println!("  table {}  status {status}  bet {}  stake {} SOL  {} bets  ball {number}", s.table_id, s.generation, sol(s.stake), s.count);
+            println!("  table {}  {round}  status {status}  bet {}  stake {} SOL  {} bets  ball {number}", s.table_id, s.generation, sol(s.stake), s.count);
             // The casino floor's view, on a spin bet on since the trailer.
             match casino_core::observe::Observable::read(&account.data) {
                 Some(t) => {
@@ -392,6 +433,36 @@ async fn main() -> Result<()> {
                 }
                 None => println!("  floor –  (no trailer at this layout yet: the next bet adds it)"),
             }
+            Ok(())
+        }
+        Command::Table { id } => {
+            let rollup = chain.rollup().await?;
+            let Some(t) = wheel(&rollup, id).await? else {
+                println!("no wheel at table {id} yet: its first bet makes it");
+                return Ok(());
+            };
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs() as i64;
+            let phase = match t.phase() {
+                Phase::Landed if t.round == 0 => "no round yet".to_string(),
+                Phase::Landed => format!("round {} landed {}s ago; the next bet opens round {}", t.round, now - t.landed_at, t.round + 1),
+                Phase::Betting => format!("round {} taking bets for {}s more", t.round, t.deadline - now),
+                Phase::Spinning => format!("round {}: the ball is in the air (asked again in {}s)", t.round, t.deadline - now),
+            };
+            println!("table {id}  {}", table_of(id));
+            println!("  {phase}, {} players in it", t.bettors);
+            if t.number != NO_NUMBER {
+                println!("  ball {}  by seed {}", t.number, t.seed.iter().map(|b| format!("{b:02x}")).collect::<String>());
+            }
+            let history: Vec<String> = t.history[..t.history_len as usize].iter().map(u8::to_string).collect();
+            println!("  last numbers: {}", if history.is_empty() { "–".to_string() } else { history.join(" ") });
+            Ok(())
+        }
+        Command::Tick { id } => {
+            let rollup = chain.rollup().await?;
+            let Some(t) = wheel(&rollup, id).await? else { bail!("no wheel at table {id} yet") };
+            let signature = rollup.send(&[tick_instruction(id, t.round)], &[&chain.admin]).await?;
+            let after = wheel(&rollup, id).await?.context("the wheel is gone")?;
+            println!("✅ ticked round {} at table {id}: phase {:?} → {:?}  {}", t.round, t.phase(), after.phase(), short(signature));
             Ok(())
         }
         Command::CloseSpin { player } => {
@@ -486,6 +557,35 @@ mod tests {
         assert_eq!(number(&sync), 24);
         assert_eq!(sync.data.len(), 8, "no arguments: the members are the program's");
         assert!(sync.accounts[0].is_signer);
+    }
+
+    /// A round's tick, built here, is the instruction the program's own task fires.
+    #[test]
+    fn a_hand_cranked_tick_is_the_round_s_own() {
+        let ix = tick_instruction(1, 9);
+        let task = roulette::utils::round::tick_instruction(&table_of(1), &bettors_of(1), 9);
+        assert_eq!(number(&ix), 25);
+        assert_eq!(ix.data, task.data);
+        let here: Vec<_> = ix.accounts.iter().map(|m| (m.pubkey, m.is_signer, m.is_writable)).collect();
+        let there: Vec<_> = task.accounts.iter().map(|m| (m.pubkey, m.is_signer, m.is_writable)).collect();
+        assert_eq!(here, there);
+    }
+
+    /// A bet's settle names the table's accounts after the spin's, and a station after them.
+    #[test]
+    fn a_bet_s_settle_names_the_table_s_wheel() {
+        let user = Pubkey::new_from_array([3; 32]);
+        let resolve = generated::Roulette::resolve_bet_instruction(
+            Pubkey::new_from_array([4; 32]), Pubkey::new_from_array([5; 32]), config(), house(), spin_of(&user), EPHEMERAL_VAULT,
+            MAGIC_PROGRAM, analytics(), permission::address(&spin_of(&user)), PERMISSION_PROGRAM, table_of(1), bettors_of(1),
+            permission::address(&bettors_of(1)), MAGIC_CONTEXT, [],
+            roulette::instructions::resolve_bet::ResolveBet { human: user, table_id: 1, consenter: user, bets: vec![] },
+        )
+        .unwrap();
+        assert_eq!(number(&resolve), 17);
+        let keys: Vec<Pubkey> = resolve.accounts[10..].iter().map(|m| m.pubkey).collect();
+        assert_eq!(keys, vec![table_of(1), bettors_of(1), permission::address(&bettors_of(1)), MAGIC_CONTEXT]);
+        assert!(resolve.accounts[10..].iter().all(|m| m.is_writable && !m.is_signer));
     }
 
     /// The sheet is one the program takes, and goes on the wire as its borsh.
