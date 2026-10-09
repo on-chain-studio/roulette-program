@@ -42,10 +42,11 @@ pub const BETTING_SECS: i64 = 18;
 pub const SPIN_SECS: i64 = 6;
 /// How long a landed ball is on show before the next round opens.
 pub const RESULT_SECS: i64 = 5;
-/// How long a player stays seated without joining again or betting: the floor stands a player up
-/// after the same five minutes without a bet, and a page that closed without leaving is taken to
-/// have left after it.
-pub const SEATED_IDLE_SECS: i64 = 300;
+/// How long a player stays seated without joining again or betting; a page that closed without
+/// leaving is taken to have left after it. A minute short of the casino floor's own five minutes
+/// without a bet, so the table has let a player go before the floor stands them up: the floor
+/// never removes someone the table still counts as sitting at it.
+pub const SEATED_IDLE_SECS: i64 = 240;
 
 /// How long the ball may stay in the air before the oracle is asked again. An answer usually
 /// lands within a couple of seconds.
