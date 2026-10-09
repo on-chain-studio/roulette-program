@@ -80,10 +80,13 @@ impl ResolveBet {
             if previous.status != SpinStatus::Collected as u64 {
                 return Err(CoreError::AlreadyInitialized.into());
             }
-            // The last result carries over from a spin at this layout, with its trailer or from
-            // before it; any other starts blank.
+            // The last result carries over from a spin with this body and terms, whatever trailer
+            // follows them, if any; any other starts blank.
             let (number, seed) = match Spin::load(spin_account) {
-                Ok(s) if matches!(spin_account.data_len(), Spin::WITH_TERMS | Spin::OBSERVED_SIZE) => (s.number, s.seed),
+                Ok(s) if matches!(
+                    spin_account.data_len(),
+                    Spin::WITH_TERMS | Spin::FIRST_OBSERVED_SIZE | Spin::OBSERVED_SIZE
+                ) => (s.number, s.seed),
                 _ => (NO_NUMBER, [0; 32]),
             };
             (previous.generation.checked_add(1).ok_or(ProgramError::ArithmeticOverflow)?, number, seed)
@@ -99,9 +102,9 @@ impl ResolveBet {
                 &[&[b"house", &[house_bump]], &[b"spin", self.human.as_ref(), &[spin_bump]]],
             )?;
         } else if spin_account.data_len() != Spin::OBSERVED_SIZE {
-            // Left at another layout — before the trailer, say: brought to this one in place, so
-            // its address, and the permission keyed to it, stay. The house sponsors the
-            // difference, as it did the rent.
+            // Left at another layout — before the trailer, or at its first: brought to this one
+            // in place, so its address, and the permission keyed to it, stay. The house sponsors
+            // the difference, as it did the rent.
             resize_ephemeral_account(
                 house, spin_account, ephemeral_vault, magic_program,
                 Spin::OBSERVED_SIZE as u32,
@@ -113,7 +116,7 @@ impl ResolveBet {
             return Err(ProgramError::InvalidAccountData);
         }
 
-        {
+        let placed = {
             let s = Spin::overwrite(spin_account)?;
             s.discriminator = spin::DISCRIMINATOR;
             s.version = spin::VERSION;
@@ -132,16 +135,21 @@ impl ResolveBet {
             for (slot, bet) in s.bets.iter_mut().zip(&self.bets) {
                 *slot = Bet { amount: bet.amount, kind: bet.kind, a: bet.a, b: bet.b, _pad: [0; 5] };
             }
-        }
+            s.placed()
+        };
         Spin::write_terms(spin_account, &terms)?;
-        // What the floor was last shown stays on show until this bet's ball lands over it.
+        // The chips are down, and nothing is paid yet. What the floor was last shown of the ball
+        // stays on show until this bet's lands over it.
         Observable {
             status: observe::PENDING,
             generation,
             round: 0,
             config_id: self.table_id,
+            stake,
+            paid: 0,
             observer: observe::observer_from(rest),
             result: Spin::shown(&seed, number),
+            bet: placed,
             ..Observable::new(observe::KIND_ROULETTE)
         }
         .write(spin_account)?;

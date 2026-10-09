@@ -16,11 +16,14 @@ use crate::state::spin::{Spin, SpinStatus};
 #[derive(BorshDeserialize, BorshSerialize)]
 pub struct RequestCollect;
 
-/// What a landed spin pays. Pure, and shared with `resolve_collect`, so the number the receipt
-/// names, the number the vault moves and the number analytics records are all one computation.
+/// What a landed spin pays. Pure, and shared with `resolve_collect` and the ball's callback, so
+/// the number the receipt names, the number the vault moves, the number analytics records and the
+/// number the floor shows are all one computation: the engine's payout, folded over the spin's bets
+/// where they lie rather than over a copy, since the ball's callback runs it too.
 pub fn payout(spin: &Spin) -> Result<u64, ProgramError> {
-    let wagers: Vec<_> = spin.wagers().collect();
-    roulette_engine::payout(&wagers, spin.number).ok_or(ProgramError::ArithmeticOverflow)
+    spin.wagers()
+        .try_fold(0u64, |sum, w| sum.checked_add(roulette_engine::returns(&w, spin.number)?))
+        .ok_or(ProgramError::ArithmeticOverflow)
 }
 
 impl RequestCollect {

@@ -3,16 +3,18 @@ use casino_core::chain::*;
 use casino_core::{observe, pda, vrf, CoreError};
 
 use crate::constants::{HOUSE, HOUSE_BUMP};
+use crate::instructions::request_collect::payout;
 use crate::state::spin::{Spin, SpinStatus};
 
 /// The VRF oracle's answer: 32 bytes of randomness signed by the VRF identity scoped to this
 /// program, and the pocket the ball lands in. There is no decision between the ball and the
 /// payout, so the pocket is written here; the seed is kept so anyone can re-derive it.
 ///
-/// The seed and the pocket are also the floor's result. If a station watches this bet,
-/// `RequestReveal` named the house, the Magic context and the Magic program after the spin, and
-/// with them the house schedules the floor's publish. A callback without them — requested before
-/// a station sat down, or before this program knew how — just lands the ball.
+/// The seed and the pocket are also the floor's result, with what the layout pays there. If a
+/// station watches this bet, `RequestReveal` named the house, the Magic context and the Magic
+/// program after the spin, and with them the house schedules the floor's publish. A callback
+/// without them — requested before a station sat down, or before this program knew how — just
+/// lands the ball.
 /// Accounts: [vrf_identity (signer), spin, house?, magic_context?, magic_program?]
 #[derive(BorshDeserialize, BorshSerialize)]
 pub struct CallbackReveal {
@@ -50,6 +52,9 @@ impl CallbackReveal {
         trailer.status = observe::RESULT;
         trailer.round = 0;
         trailer.result = Spin::shown(&spin.seed, spin.number);
+        // What the layout returns there, as the collect will price it. It cannot overflow: the
+        // bet's worst case over every pocket was bounded by the table when it was placed.
+        trailer.paid = payout(spin)?;
         trailer.write(spin_account)?;
 
         if trailer.observer == [0; 32] {

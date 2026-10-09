@@ -113,17 +113,67 @@ fn a_table_must_be_able_to_take_and_pay_its_own_bets() {
 
 #[test]
 fn a_spin_ends_in_the_floor_s_trailer() {
-    // `[Spin][terms][trailer]`. The floor reads the last 136 bytes of any game's play account, so
-    // the trailer is always last; a spin from before it (480 bytes) is brought to 616 by its next
-    // bet, and every reader of the body and the terms takes either.
+    // `[Spin][terms][trailer]`. The floor reads the last 344 bytes of any game's play account, so
+    // the trailer is always last; a spin from before it (480 bytes) or at its first layout (616,
+    // `OBSERVE1`, never read by a floor) is brought to 824 by its next bet, and every reader of the
+    // body and the terms takes any of them.
     use roulette::state::spin::{Spin, NO_NUMBER};
-    assert_eq!((Spin::SIZE, Spin::WITH_TERMS, Spin::OBSERVED_SIZE), (408, 480, 616));
+    assert_eq!((Spin::SIZE, Spin::WITH_TERMS, Spin::FIRST_OBSERVED_SIZE, Spin::OBSERVED_SIZE), (408, 480, 616, 824));
     assert_eq!(Spin::OBSERVED_SIZE - Spin::WITH_TERMS, casino_core::observe::SIZE);
+    assert_eq!(casino_core::observe::MAGIC, *b"OBSERVE2");
     // Roulette's result, as the floor shows it: the seed, then the pocket.
     let shown = Spin::shown(&[3; 32], 17);
     assert_eq!((&shown[..32], shown[32]), (&[3u8; 32][..], 17));
     assert!(shown[33..].iter().all(|b| *b == 0));
     assert_eq!(Spin::shown(&[0; 32], NO_NUMBER)[32], 255, "no ball yet");
+}
+
+#[test]
+fn the_floor_sees_every_chip_where_it_was_placed() {
+    use bytemuck::Zeroable;
+    use roulette::state::spin::{Bet, Spin};
+    // The count, then each bet in the order it was placed: kind, a, b, the amount little-endian.
+    let mut s = Spin::zeroed();
+    s.count = 2;
+    s.bets[0] = Bet { amount: SOL / 10, kind: RED_BET, a: 0, b: 0, _pad: [0; 5] };
+    s.bets[1] = Bet { amount: 0x0102_0304_0506_0708, kind: SPLIT, a: 0, b: 3, _pad: [0; 5] };
+    s.bets[2] = Bet { amount: 9, kind: STRAIGHT, a: 9, b: 0, _pad: [0; 5] };
+    let placed = s.placed();
+    assert_eq!(placed[0], 2);
+    assert_eq!(placed[1..12], [[RED_BET, 0, 0].as_slice(), &(SOL / 10).to_le_bytes()].concat()[..]);
+    assert_eq!(placed[12..23], [SPLIT, 0, 3, 8, 7, 6, 5, 4, 3, 2, 1]);
+    assert!(placed[23..].iter().all(|b| *b == 0), "nothing past the layout");
+    assert_eq!(casino_core::observe::BET_SIZE, 11);
+
+    // The widest layout fits, its last bet ending inside the floor's 192 bytes.
+    s.count = MAX_BETS as u8;
+    for (i, slot) in s.bets.iter_mut().enumerate() {
+        *slot = Bet { amount: SOL / 100, kind: STRAIGHT, a: i as u8, b: 0, _pad: [0; 5] };
+    }
+    let placed = s.placed();
+    assert_eq!(placed[0], 16);
+    assert_eq!(placed[1 + 15 * 11..1 + 16 * 11], [[STRAIGHT, 15, 0].as_slice(), &(SOL / 100).to_le_bytes()].concat()[..]);
+    assert!(placed[177..].iter().all(|b| *b == 0));
+    assert_eq!(read_layout(&placed).map(|(w, n)| w[..n].to_vec()), Some(s.wagers().collect()), "the engine's own layout bytes");
+}
+
+#[test]
+fn a_spin_pays_what_the_engine_says_on_every_pocket() {
+    // The payout the receipt names, the books record and the floor is shown, against the engine's.
+    use bytemuck::Zeroable;
+    use roulette::instructions::request_collect::payout;
+    use roulette::state::spin::{Bet, Spin};
+    let mut s = Spin::zeroed();
+    let layout = [(RED_BET, 0, 0, SOL / 10), (STRAIGHT, 17, 0, SOL / 100), (SPLIT, 0, 3, SOL / 50), (DOZEN, 2, 0, SOL / 20)];
+    s.count = layout.len() as u8;
+    for (slot, (kind, a, b, amount)) in s.bets.iter_mut().zip(layout) {
+        *slot = Bet { amount, kind, a, b, _pad: [0; 5] };
+    }
+    let wagers: Vec<Wager> = s.wagers().collect();
+    for n in 0..POCKETS {
+        s.number = n;
+        assert_eq!(payout(&s).ok(), roulette_engine::payout(&wagers, n), "{n}");
+    }
 }
 
 #[test]

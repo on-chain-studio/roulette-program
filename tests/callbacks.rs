@@ -295,7 +295,8 @@ impl Player {
     }
 
     /// A spin at `status` for bet `generation`, last landed on 17 by `[4; 32]`, at table 1's terms,
-    /// with the floor's trailer saying the same and watched by nobody.
+    /// with the floor's trailer saying the same — its stake and bets, and once the ball is down the
+    /// 0.36 the straight-up on 17 pays — and watched by nobody.
     fn spin_account(&self, status: SpinStatus, generation: u64) -> Account {
         self.watched_spin(status, generation, [0; 32])
     }
@@ -303,20 +304,40 @@ impl Player {
     /// The same, watched by `observer`.
     fn watched_spin(&self, status: SpinStatus, generation: u64, observer: [u8; 32]) -> Account {
         let mut account = self.spin_before_the_trailer(status, generation);
-        let shown = match status {
-            SpinStatus::Bought | SpinStatus::Requested => observe::PENDING,
-            SpinStatus::Rolled => observe::RESULT,
-            SpinStatus::Collected => observe::SETTLED,
+        let body = *bytemuck::from_bytes::<Spin>(&account.data[..Spin::SIZE]);
+        let (shown, paid) = match status {
+            SpinStatus::Bought | SpinStatus::Requested => (observe::PENDING, 0),
+            SpinStatus::Rolled => (observe::RESULT, 36 * SOL / 100),
+            SpinStatus::Collected => (observe::SETTLED, 36 * SOL / 100),
         };
         let trailer = Observable {
             status: shown,
             generation,
             config_id: 1,
+            stake: body.stake,
+            paid,
             observer,
             result: Spin::shown(&[4; 32], 17),
+            bet: body.placed(),
             ..Observable::new(observe::KIND_ROULETTE)
         };
         account.data.extend_from_slice(bytemuck::bytes_of(&trailer));
+        account
+    }
+
+    /// The same spin as a bet placed at the trailer's first layout left it: the body and the terms,
+    /// then 136 bytes under `OBSERVE1` — kind, status, generation, round, table, observer, result.
+    fn spin_at_the_first_trailer(&self, status: SpinStatus, generation: u64, observer: [u8; 32]) -> Account {
+        let mut account = self.spin_before_the_trailer(status, generation);
+        let mut first = b"OBSERVE1".to_vec();
+        first.extend_from_slice(&[observe::KIND_ROULETTE, observe::SETTLED, 0, 0, 0, 0, 0, 0]);
+        for word in [generation, 0, 1] {
+            first.extend_from_slice(&word.to_le_bytes());
+        }
+        first.extend_from_slice(&observer);
+        first.extend_from_slice(&Spin::shown(&[4; 32], 17));
+        assert_eq!(first.len(), 136);
+        account.data.extend_from_slice(&first);
         account
     }
 
@@ -466,11 +487,23 @@ fn the_first_settled_stake_creates_a_private_spin_carrying_the_layout_and_its_te
             status: observe::PENDING,
             generation: 1,
             config_id: 0,
+            stake: SOL / 10 + SOL / 50 + SOL / 100,
+            paid: 0,
             result: Spin::shown(&[0; 32], NO_NUMBER),
+            bet: s.placed(),
             ..Observable::new(observe::KIND_ROULETTE)
         }),
-        "paid, no ball, and nobody watching"
+        "staked, no ball, nothing paid, and nobody watching"
     );
+    // Where the chips sit, byte for byte, in the order they were placed.
+    let bet = player.trailer_after(&result.resulting_accounts).unwrap().bet;
+    let mut placed = vec![3u8];
+    for b in layout() {
+        placed.extend_from_slice(&[b.kind, b.a, b.b]);
+        placed.extend_from_slice(&b.amount.to_le_bytes());
+    }
+    assert_eq!(bet[..34], placed[..]);
+    assert!(bet[34..].iter().all(|b| *b == 0));
 
     // Private from birth: the player, the vault and the floor read it; nobody else.
     let read = casino_core::magicblock::MEMBER_READ;
@@ -526,6 +559,9 @@ fn a_collected_spin_takes_the_next_bet_one_generation_on() {
     assert_eq!((trailer.kind, trailer.status), (observe::KIND_ROULETTE, observe::PENDING));
     assert_eq!((trailer.generation, trailer.round, trailer.config_id), (4, 0, 0));
     assert_eq!(trailer.result, Spin::shown(&[4; 32], 17), "the floor keeps showing the last ball too");
+    assert_eq!((trailer.stake, trailer.paid), (s.stake, 0), "this bet's chips, and the last bet's payout gone");
+    assert_eq!(trailer.bet, s.placed(), "this bet's layout over the last");
+    assert_eq!(trailer.bet[0], 3);
     println!("resolve_bet, reusing the spin, 3 bets: {} CU", result.compute_units_consumed);
 
     let ix = resolve_bet(&player, 0, widest(), true);
@@ -534,6 +570,8 @@ fn a_collected_spin_takes_the_next_bet_one_generation_on() {
         &bet_accounts(&ix, player.spin_account(SpinStatus::Collected, 3), player.full_permission(), books(false)),
     );
     assert_eq!(result.raw_result, Ok(()));
+    let trailer = player.trailer_after(&result.resulting_accounts).unwrap();
+    assert_eq!((trailer.stake, trailer.bet[0]), (16 * SOL / 100, 16));
     println!("resolve_bet, reusing the spin, 16 bets: {} CU", result.compute_units_consumed);
 }
 
@@ -623,9 +661,53 @@ fn a_spin_from_before_the_trailer_gets_it_with_its_next_bet() {
             status: observe::PENDING,
             generation: 9,
             config_id: 0,
+            stake: s.stake,
             result: Spin::shown(&[4; 32], 17),
+            bet: s.placed(),
             ..Observable::new(observe::KIND_ROULETTE)
         })
+    );
+}
+
+#[test]
+#[ignore = "needs cargo build-sbf"]
+fn a_spin_at_the_trailer_s_first_layout_gets_the_second_with_its_next_bet() {
+    // A spin bet on under the first trailer (136 bytes, `OBSERVE1`), which no floor ever read: the
+    // same body and terms, so it is resized in place like one from before the trailer, and the
+    // second layout is written over the room the resize makes — never at the old size.
+    let player = Player::new();
+    let old = player.spin_at_the_first_trailer(SpinStatus::Collected, 8, [9; 32]);
+    assert_eq!(old.data.len(), Spin::FIRST_OBSERVED_SIZE);
+    assert_eq!(Observable::read(&old.data), None, "not read as the second layout");
+    let ix = resolve_bet(&player, 0, layout(), true);
+    let result = mollusk().process_instruction(&ix, &bet_accounts(&ix, old.clone(), player.full_permission(), books(false)));
+    let asked = calls_to(magic());
+    assert_eq!(asked.len(), 1, "a resize in place, not a close and create");
+    assert_eq!(asked[0][..4], 13u32.to_le_bytes());
+    assert_eq!(asked[0][4..8], (Spin::OBSERVED_SIZE as u32).to_le_bytes());
+    assert_eq!(result.raw_result, Err(InstructionError::InvalidAccountData), "the stand-in does not resize");
+
+    // The real Magic program keeps the bytes and zeroes the rest: the old trailer is still there,
+    // where the new one's head will go, and is written over whole.
+    let grown = resized(old, Spin::OBSERVED_SIZE);
+    let result = mollusk().process_instruction(&ix, &bet_accounts(&ix, grown, player.full_permission(), books(false)));
+    assert_eq!(result.raw_result, Ok(()));
+    let (s, terms, size) = player.spin_after(&result.resulting_accounts);
+    assert_eq!((size, s.generation, s.status), (Spin::OBSERVED_SIZE, 9, SpinStatus::Bought as u64));
+    assert_eq!((s.number, s.seed), (17, [4; 32]), "the same body, so the last ball carries over");
+    assert_eq!(terms, table().build_for_test());
+    assert_eq!(
+        player.trailer_after(&result.resulting_accounts),
+        Some(Observable {
+            status: observe::PENDING,
+            generation: 9,
+            config_id: 0,
+            stake: s.stake,
+            result: Spin::shown(&[4; 32], 17),
+            bet: s.placed(),
+            ..Observable::new(observe::KIND_ROULETTE)
+        }),
+        "the first layout's observer is not carried: this bet named no station"
     );
 }
 
@@ -802,6 +884,9 @@ fn a_watched_ball_lands_on_the_trailer_and_schedules_the_floor_s_publish() {
     let trailer = player.trailer_after(&result.resulting_accounts).unwrap();
     assert_eq!((trailer.status, trailer.round, trailer.generation), (observe::RESULT, 0, 3));
     assert_eq!(trailer.result, Spin::shown(&randomness, number), "the seed, then the pocket");
+    let wagers: Vec<_> = s.wagers().collect();
+    assert_eq!(trailer.paid, roulette_engine::payout(&wagers, number).unwrap(), "what the layout pays there");
+    assert_eq!((trailer.stake, trailer.bet), (s.stake, s.placed()), "the chips stay where they were");
     assert_eq!(trailer.observer, seat.to_bytes(), "still watched, until the next bet says otherwise");
 
     let calls = calls_to(magic());
@@ -858,6 +943,49 @@ fn a_ball_is_published_only_when_watched_and_handed_the_house() {
     land(player.watched_spin(SpinStatus::Requested, 3, seat), vec![(pda(&[b"house"]), true), (magic_context(), true)]);
 }
 
+/// A seed the ball lands on `pocket` by.
+fn landing_on(pocket: u8) -> [u8; 32] {
+    (0..=u16::MAX).map(|i| {
+        let mut seed = [0; 32];
+        seed[..2].copy_from_slice(&i.to_le_bytes());
+        seed
+    })
+    .find(|seed| roulette_engine::spin(seed) == pocket)
+    .unwrap()
+}
+
+#[test]
+#[ignore = "needs cargo build-sbf"]
+fn the_ball_s_callback_shows_what_the_layout_pays_where_it_landed() {
+    // The spin's layout is 0.1 on red and 0.01 straight-up on 17. 17 is black: the straight-up
+    // pays 0.36, red loses. 32 is red: red pays 0.2. Zero pays nothing.
+    let player = Player::fixed();
+    for (pocket, paid) in [(17u8, 36 * SOL / 100), (32, 2 * SOL / 10), (0, 0)] {
+        let seed = landing_on(pocket);
+        let ix = callback_reveal(&player, seed, 3, &[]);
+        let result = mollusk().process_instruction(&ix, &reveal_accounts(&ix, player.spin_account(SpinStatus::Requested, 3)));
+        assert_eq!(result.raw_result, Ok(()));
+        let trailer = player.trailer_after(&result.resulting_accounts).unwrap();
+        assert_eq!((trailer.status, trailer.result[32], trailer.paid), (observe::RESULT, pocket, paid), "{pocket}");
+        assert_eq!(trailer.stake, SOL / 10 + SOL / 100);
+    }
+
+    // The widest layout, for the cost: sixteen straight-ups, each priced where the ball lands.
+    let mut spin = player.spin_account(SpinStatus::Requested, 3);
+    {
+        let s = bytemuck::from_bytes_mut::<Spin>(&mut spin.data[..Spin::SIZE]);
+        s.count = MAX_BETS as u8;
+        for (n, slot) in s.bets.iter_mut().enumerate() {
+            *slot = Bet { amount: SOL / 100, kind: STRAIGHT, a: n as u8, b: 0, _pad: [0; 5] };
+        }
+    }
+    let ix = callback_reveal(&player, landing_on(5), 3, &[]);
+    let result = mollusk().process_instruction(&ix, &reveal_accounts(&ix, spin));
+    assert_eq!(result.raw_result, Ok(()));
+    assert_eq!(player.trailer_after(&result.resulting_accounts).unwrap().paid, 36 * SOL / 100);
+    println!("callback_reveal, unwatched, 16 bets: {} CU", result.compute_units_consumed);
+}
+
 #[test]
 #[ignore = "needs cargo build-sbf"]
 fn a_spin_from_before_the_trailer_still_lands_its_ball() {
@@ -869,6 +997,16 @@ fn a_spin_from_before_the_trailer_still_lands_its_ball() {
     assert_eq!((s.number, s.status, size), (roulette_engine::spin(&[2; 32]), SpinStatus::Rolled as u64, Spin::WITH_TERMS));
     assert_eq!(player.trailer_after(&result.resulting_accounts), None, "nothing is written past the terms");
     assert!(calls_to(magic()).is_empty());
+
+    // Nor past them on a spin at the trailer's first layout: it lands, and the old bytes stay.
+    let old = player.spin_at_the_first_trailer(SpinStatus::Requested, 3, [9; 32]);
+    let result = mollusk().process_instruction(&ix, &reveal_accounts(&ix, old.clone()));
+    assert_eq!(result.raw_result, Ok(()));
+    let (s, _, size) = player.spin_after(&result.resulting_accounts);
+    assert_eq!((s.number, s.status, size), (roulette_engine::spin(&[2; 32]), SpinStatus::Rolled as u64, Spin::FIRST_OBSERVED_SIZE));
+    let (_, after) = result.resulting_accounts.iter().find(|(k, _)| *k == player.spin).unwrap();
+    assert_eq!(after.data[Spin::WITH_TERMS..], old.data[Spin::WITH_TERMS..], "the first layout is left as it was");
+    assert!(calls_to(magic()).is_empty(), "and nothing is published for it");
 }
 
 #[test]
@@ -993,7 +1131,8 @@ fn a_settled_payout_marks_the_spin_collected_and_books_what_it_paid() {
         assert_eq!(s.status, SpinStatus::Collected as u64);
         assert_eq!(s.number, number, "the result stays on the spin");
         let trailer = player.trailer_after(&result.resulting_accounts).unwrap();
-        assert_eq!(trailer.status, observe::SETTLED);
+        assert_eq!((trailer.status, trailer.paid), (observe::SETTLED, paid), "{number}: what the vault was asked to pay");
+        assert_eq!(trailer.stake, SOL / 10 + SOL / 100);
         assert_eq!(trailer.observer, [9; 32], "the station keeps showing it until the next bet");
         assert_eq!(trailer.result, Spin::shown(&[4; 32], 17), "the result stays on show");
         let (a, _) = books_after(&result.resulting_accounts);

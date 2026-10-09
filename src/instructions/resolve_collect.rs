@@ -63,7 +63,7 @@ impl ResolveCollect {
         }
 
         Spin::load_mut(spin_account)?.status = SpinStatus::Collected as u64;
-        // Paid out: the floor shows the ball until the next bet, settled.
-        Spin::observe(spin_account, observe::SETTLED)
+        // Paid out: the floor shows the ball and what it paid until the next bet, settled.
+        Spin::observe(spin_account, observe::SETTLED, amount)
     }
 }

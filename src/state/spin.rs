@@ -94,6 +94,8 @@ pub struct Head {
 const _: () = assert!(size_of::<Bet>() == 16);
 const _: () = assert!(size_of::<Spin>() == 408);
 const _: () = assert!(size_of::<Head>() == 104);
+// Every bet a layout may hold fits where the floor shows them.
+const _: () = assert!(1 + MAX_BETS * observe::BET_SIZE <= 192);
 // The head is the spin's own prefix, field for field.
 const _: () = assert!(core::mem::offset_of!(Spin, user) == core::mem::offset_of!(Head, user));
 const _: () = assert!(core::mem::offset_of!(Spin, status) == core::mem::offset_of!(Head, status));
@@ -111,6 +113,11 @@ impl Spin {
     /// size `resolve_bet` brings an account left at any other back to. A spin at `WITH_TERMS` is
     /// this layout from before the trailer: the same body and terms, with nothing after them.
     pub const OBSERVED_SIZE: usize = Self::WITH_TERMS + observe::SIZE;
+
+    /// The same body and terms with the trailer's first layout after them (`OBSERVE1`, 136
+    /// bytes), which no floor ever read: a spin left at it is resized like one from before the
+    /// trailer, and its last ball carries over the same way.
+    pub const FIRST_OBSERVED_SIZE: usize = Self::WITH_TERMS + 136;
 
     pub fn wagers(&self) -> impl Iterator<Item = Wager> + '_ {
         self.bets[..(self.count as usize).min(MAX_BETS)].iter().map(Bet::wager)
@@ -174,6 +181,21 @@ impl Spin {
         result
     }
 
+    /// Where the chips sit, as the floor shows them: the number of bets, then each in the order
+    /// it was placed as its kind, `a`, `b` and its amount (little-endian), `observe::BET_SIZE`
+    /// bytes apiece.
+    pub fn placed(&self) -> [u8; 192] {
+        let mut bet = [0; 192];
+        let mut at = 1;
+        for w in self.wagers() {
+            bet[at..at + 3].copy_from_slice(&[w.kind, w.a, w.b]);
+            bet[at + 3..at + observe::BET_SIZE].copy_from_slice(&w.amount.to_le_bytes());
+            bet[0] += 1;
+            at += observe::BET_SIZE;
+        }
+        bet
+    }
+
     /// The floor's view of this spin, on a spin that has one: a spin last bet on before the
     /// trailer existed gets it with its next bet, and until then there is nothing to show.
     pub fn observable(account: &AccountInfo) -> Option<Observable> {
@@ -181,11 +203,11 @@ impl Spin {
         Observable::read_account(account)
     }
 
-    /// Moves the trailer to `status`, keeping its observer and its last result. Nothing to do on
-    /// a spin without one.
-    pub fn observe(account: &AccountInfo, status: u8) -> ProgramResult {
+    /// Moves the trailer to `status` with what the spin `paid`, keeping its observer, its stake,
+    /// its bets and its last result. Nothing to do on a spin without one.
+    pub fn observe(account: &AccountInfo, status: u8, paid: u64) -> ProgramResult {
         match Self::observable(account) {
-            Some(trailer) => Observable { status, ..trailer }.write(account),
+            Some(trailer) => Observable { status, paid, ..trailer }.write(account),
             None => Ok(()),
         }
     }

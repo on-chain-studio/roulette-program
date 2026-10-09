@@ -387,8 +387,10 @@ async fn main() -> Result<()> {
                     let shown = ["idle", "pending", "result", "settled"].get(t.status as usize).copied().unwrap_or("?");
                     let observer = if t.observer == [0; 32] { "nobody".to_string() } else { Pubkey::new_from_array(t.observer).to_string() };
                     println!("  floor {shown}  bet {}  table {}  watched by {observer}", t.generation, t.config_id);
+                    let ball = if t.result[32] == NO_NUMBER { "–".to_string() } else { t.result[32].to_string() };
+                    println!("        staked {} SOL in {} bets  ball {ball}  paid {} SOL", sol(t.stake), t.bet[0], sol(t.paid));
                 }
-                None => println!("  floor –  (no trailer yet: the next bet adds it)"),
+                None => println!("  floor –  (no trailer at this layout yet: the next bet adds it)"),
             }
             Ok(())
         }
