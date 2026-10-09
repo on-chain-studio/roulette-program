@@ -100,7 +100,7 @@ pub fn tick_instruction(id: u64, round: u64) -> Instruction {
     built(generated::Roulette::tick_instruction(
         table_of(id), bettors_of(id), house(), MAGIC_CONTEXT, MAGIC_PROGRAM, identity(), roulette::constants::ORACLE_QUEUE,
         roulette::constants::SLOT_HASHES, SYSTEM_PROGRAM, casino_core::ids::VRF_PROGRAM,
-        vec![casino_ops::AccountMeta::new(seated_of(id), false)], Tick { round },
+        vec![casino_ops::AccountMeta::new_readonly(seated_of(id), false)], Tick { round },
     ))
     .expect("the tick's accounts are all given")
 }

@@ -26,7 +26,7 @@ pub fn tick_id(table: &Pubkey, round: u64) -> u64 {
 /// The `Tick` the round's task fires, on the accounts it is scheduled with. Every key is fixed:
 /// the table's own, and the program's and the rollup's constants.
 /// Accounts: [table (w), bettors (w), house (w), magic_context (w), magic_program, identity,
-///            oracle_queue (w), slot_hashes, system_program, vrf_program, seated (w)]
+///            oracle_queue (w), slot_hashes, system_program, vrf_program, seated]
 pub fn tick_instruction(table: &Pubkey, bettors: &Pubkey, seated: &Pubkey, round: u64) -> Instruction {
     let mut data = ix::TICK.to_le_bytes().to_vec();
     data.extend_from_slice(&round.to_le_bytes());
@@ -43,7 +43,9 @@ pub fn tick_instruction(table: &Pubkey, bettors: &Pubkey, seated: &Pubkey, round
             AccountMeta::new_readonly(SLOT_HASHES, false),
             AccountMeta::new_readonly(SYSTEM_PROGRAM, false),
             AccountMeta::new_readonly(VRF_PROGRAM, false),
-            AccountMeta::new(*seated, false),
+            // Read only: a table nobody has sat at has no list yet, and the rollup refuses a
+            // transaction that would write an account that does not exist.
+            AccountMeta::new_readonly(*seated, false),
         ],
         data,
     }

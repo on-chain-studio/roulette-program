@@ -1630,7 +1630,7 @@ fn a_bet_at_a_landed_table_opens_the_next_round_and_schedules_its_tick() {
             (fixed(roulette::constants::SLOT_HASHES), false, false),
             (Pubkey::default(), false, false),
             (vrf(), false, false),
-            (seated_key(0), false, true),
+            (seated_key(0), false, false),
         ]
     );
     println!("resolve_bet, opening a round: {} CU", result.compute_units_consumed);
@@ -2098,7 +2098,7 @@ fn the_first_player_to_sit_at_a_new_table_makes_it_and_starts_the_wheel() {
     assert_eq!(schedules.len(), 1, "the round's task");
     let task = scheduled(&schedules[0]);
     assert_eq!(task.id, roulette::utils::round::tick_id(&core_key(&table_key(1)), 1));
-    assert_eq!(task.accounts.last(), Some(&(seated_key(1), false, true)), "the task reads who is seated");
+    assert_eq!(task.accounts.last(), Some(&(seated_key(1), false, false)), "the task reads who is seated, and only reads it");
     println!("join_table, a new table: {} CU", result.compute_units_consumed);
 
     // Not a table on the shelf, or not signed: refused.
@@ -2193,12 +2193,18 @@ fn the_wheel_rolls_on_while_anyone_is_seated_and_stops_when_nobody_is() {
     assert_eq!(cancels, vec![id(9)]);
     println!("tick, rolling on: {} CU", result.compute_units_consumed);
 
-    // Ada sat down and has gone quiet past the idle time: she is dropped, and the wheel stops.
+    // Ada sat down and has gone quiet past the idle time: she no longer counts, and the wheel
+    // stops. The list is only read; the next player to sit down clears her out.
     let result = fire(seated(0, &[(ada, NOW - roulette::constants::SEATED_IDLE_SECS)]));
     assert_eq!(result.raw_result, Ok(()));
     let w = Wheel::after(0, &result.resulting_accounts);
     assert_eq!((w.table.round, w.table.phase(), w.table.deadline), (9, Phase::Landed, 0));
-    assert_eq!(seated_after(0, &result.resulting_accounts).count, 0);
+    assert_eq!(seated_after(0, &result.resulting_accounts).count, 1);
+
+    // A table nobody has sat at has no list: the wheel stops after the bet that started it.
+    let result = fire([(seated_key(0), Player::no_spin()), (seated_permission(0), no_permission())]);
+    assert_eq!(result.raw_result, Ok(()));
+    assert_eq!(Wheel::after(0, &result.resulting_accounts).table.deadline, 0);
     assert!(magic_calls(6).is_empty());
     assert_eq!(magic_calls(7).len(), 1);
 
