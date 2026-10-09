@@ -1,6 +1,8 @@
 use bytemuck::{Pod, Zeroable};
 use casino_core::chain::*;
 
+use crate::constants::{RESULT_SECS, SEATED_IDLE_SECS, SPIN_SECS};
+use crate::error::GameError;
 use crate::state::spin::NO_NUMBER;
 
 pub const DISCRIMINATOR: u64 = 5;
@@ -9,6 +11,11 @@ pub const VERSION:       u64 = 1;
 /// The bettors' list, private.
 pub const BETTORS_DISCRIMINATOR: u64 = 6;
 pub const BETTORS_VERSION:       u64 = 1;
+/// Who is seated at the table, private.
+pub const SEATED_DISCRIMINATOR: u64 = 7;
+pub const SEATED_VERSION:       u64 = 1;
+/// The most players seated at one table: as many as stand round a wheel on the casino floor.
+pub const MAX_SEATED: usize = 8;
 
 /// The most players one round takes. Every one of their spins rides the round's VRF callback, so
 /// this bounds the callback's accounts (four of the table's, then the spins: sixteen, as many as a
@@ -22,7 +29,9 @@ pub const HISTORY: usize = 32;
 #[repr(u8)]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Phase {
-    /// No round open: the last ball is on show (none, while `round` is 0). The next bet opens one.
+    /// No round open: the last ball is on show (none, while `round` is 0). While anyone is seated,
+    /// the next round opens at `deadline`; once nobody is, the wheel stops (`deadline` 0) and the
+    /// next player to sit or bet starts it again.
     Landed   = 0,
     /// The round is open until `deadline`: every bet at the table joins it.
     Betting  = 1,
@@ -47,7 +56,7 @@ pub struct Table {
     /// The round open, or the last one landed; 0 before the first. Counts from 1.
     pub round:         u64,
     /// Unix seconds. Betting: when the window shuts. Spinning: when the oracle is asked again.
-    /// Landed: 0.
+    /// Landed: when the next round opens, or 0 once the wheel has stopped.
     pub deadline:      i64,
     /// Unix seconds at which the last ball landed; 0 before the first.
     pub landed_at:     i64,
@@ -59,7 +68,9 @@ pub struct Table {
     pub bettors:       u8,
     /// How many of `history` are numbers.
     pub history_len:   u8,
-    pub _pad:          [u8; 4],
+    /// Unix seconds at which the betting of the round on show shut, so the ball is drawn rolling
+    /// from then; 0 before the first. Four bytes, which hold a unix time until 2106.
+    pub closed_at:     u32,
     /// The randomness the last ball landed by: `roulette_engine::spin(seed) == number`.
     pub seed:          [u8; 32],
     /// The last numbers, most recent first: `history[0] == number` once a ball has landed.
@@ -86,6 +97,7 @@ const _: () = assert!(size_of::<Table>() == 120);
 const _: () = assert!(core::mem::offset_of!(Table, round) == 24);
 const _: () = assert!(core::mem::offset_of!(Table, deadline) == 32);
 const _: () = assert!(core::mem::offset_of!(Table, phase) == 48);
+const _: () = assert!(core::mem::offset_of!(Table, closed_at) == 52);
 const _: () = assert!(core::mem::offset_of!(Table, seed) == 56);
 const _: () = assert!(core::mem::offset_of!(Table, history) == 88);
 const _: () = assert!(size_of::<Bettors>() == 40 + 32 * MAX_BETTORS);
@@ -119,9 +131,36 @@ impl Table {
         self.history[0] = number;
         self.history_len = (self.history_len as usize + 1).min(HISTORY) as u8;
         self.phase = Phase::Landed as u8;
-        self.deadline = 0;
+        // The next round, if anyone is still seated: once the ball has rolled its time from the
+        // betting's close and been on show its own, and never before it has been on show.
+        self.deadline = (self.closed_at as i64 + SPIN_SECS + RESULT_SECS).max(now + RESULT_SECS);
         self.landed_at = now;
         number
+    }
+
+    /// Whether the wheel stands still, so a player sitting down or a bet starts a round at once:
+    /// it has stopped, or the round it was to open next is overdue (its task ran out).
+    pub fn stopped(&self, now: i64) -> bool {
+        self.phase() == Phase::Landed && (self.deadline == 0 || now >= self.deadline)
+    }
+
+    /// Opens the next round, `BETTING_SECS` long, with an empty list of bettors.
+    pub fn open(&mut self, bettors: &mut Bettors, now: i64) -> Result<u64, ProgramError> {
+        self.round = self.round.checked_add(1).ok_or(ProgramError::ArithmeticOverflow)?;
+        self.phase = Phase::Betting as u8;
+        self.deadline = now + crate::constants::BETTING_SECS;
+        self.bettors = 0;
+        bettors.round = self.round;
+        bettors.count = 0;
+        Ok(self.round)
+    }
+
+    /// Shuts the betting at `now` and puts the ball in the air; the oracle is asked again at
+    /// `retry` if it has not answered.
+    pub fn close(&mut self, now: i64, retry: i64) {
+        self.phase = Phase::Spinning as u8;
+        self.closed_at = u32::try_from(now).unwrap_or(u32::MAX);
+        self.deadline = retry;
     }
 
     /// The table, if the account holds one of this program's.
@@ -161,6 +200,93 @@ impl Bettors {
     }
 }
 
+/// `["seated", id]` — who is at the table, private like the bettors' list since each key is a
+/// player's. The wheel rolls while anyone is listed: `JoinTable` lists a player, or refreshes them,
+/// `LeaveTable` takes them off, and a player who has done neither for [`SEATED_IDLE_SECS`] is no
+/// longer counted. Made by the table's first `JoinTable`, and kept.
+#[repr(C)]
+#[derive(Pod, Zeroable, Clone, Copy, PartialEq, Debug)]
+pub struct Seated {
+    pub discriminator: u64,
+    pub version:       u64,
+    pub id:            u64,
+    pub count:         u64,
+    /// The keys that joined: the session key or the wallet that signed `JoinTable`.
+    pub players:       [[u8; 32]; MAX_SEATED],
+    /// Unix seconds each last joined or refreshed.
+    pub seen:          [i64; MAX_SEATED],
+}
+
+const _: () = assert!(size_of::<Seated>() == 32 + 40 * MAX_SEATED);
+
+impl Seated {
+    pub const SIZE: usize = size_of::<Self>();
+
+    pub fn new(id: u64) -> Self {
+        Self { discriminator: SEATED_DISCRIMINATOR, version: SEATED_VERSION, id, ..Self::zeroed() }
+    }
+
+    pub fn load_mut<'a>(account: &AccountInfo) -> Result<&'a mut Self, ProgramError> {
+        cast_mut(account, SEATED_DISCRIMINATOR, SEATED_VERSION)
+    }
+
+    fn len(&self) -> usize {
+        (self.count as usize).min(MAX_SEATED)
+    }
+
+    /// Drops everyone who has not joined again for [`SEATED_IDLE_SECS`], keeping the rest in order.
+    pub fn prune(&mut self, now: i64) {
+        let mut kept = 0;
+        for i in 0..self.len() {
+            if now - self.seen[i] < SEATED_IDLE_SECS {
+                self.players[kept] = self.players[i];
+                self.seen[kept] = self.seen[i];
+                kept += 1;
+            }
+        }
+        for i in kept..MAX_SEATED {
+            self.players[i] = [0; 32];
+            self.seen[i] = 0;
+        }
+        self.count = kept as u64;
+    }
+
+    /// Seats `player`, or refreshes them if they are seated already. Refused when the table is
+    /// full of players who have not gone idle.
+    pub fn sit(&mut self, player: &[u8; 32], now: i64) -> Result<(), ProgramError> {
+        self.prune(now);
+        let len = self.len();
+        if let Some(i) = self.players[..len].iter().position(|p| p == player) {
+            self.seen[i] = now;
+            return Ok(());
+        }
+        if len >= MAX_SEATED {
+            return Err(GameError::TableFull.into());
+        }
+        self.players[len] = *player;
+        self.seen[len] = now;
+        self.count += 1;
+        Ok(())
+    }
+
+    /// Takes `player` off the table, if they are on it.
+    pub fn leave(&mut self, player: &[u8; 32]) {
+        let len = self.len();
+        if let Some(i) = self.players[..len].iter().position(|p| p == player) {
+            self.players.copy_within(i + 1..len, i);
+            self.seen.copy_within(i + 1..len, i);
+            self.players[len - 1] = [0; 32];
+            self.seen[len - 1] = 0;
+            self.count -= 1;
+        }
+    }
+
+    /// Whether anyone is seated who has not gone idle by `now`.
+    pub fn anyone(&self, now: i64) -> bool {
+        self.seen[..self.len()].iter().any(|seen| now - seen < SEATED_IDLE_SECS)
+    }
+}
+
 /// The account's leading bytes as `T`, if this program owns it and it says it is one.
 fn cast_mut<'a, T: Pod>(account: &AccountInfo, discriminator: u64, version: u64) -> Result<&'a mut T, ProgramError> {
     if !account.owned_by(&crate::ID) {
@@ -193,5 +319,44 @@ mod tests {
         }
         assert_eq!(t.history_len as usize, HISTORY, "full, and no further");
         assert_eq!(t.history[..], pockets[..HISTORY]);
+    }
+
+    #[test]
+    fn the_next_round_waits_for_the_ball_to_roll_and_show() {
+        let mut t = Table::new(1);
+        t.close(1_000, 1_010);
+        assert_eq!((t.phase(), t.closed_at, t.deadline), (Phase::Spinning, 1_000, 1_010));
+        t.land(&[1; 32], 1_002);
+        assert_eq!(t.deadline, 1_000 + SPIN_SECS + RESULT_SECS, "a quick answer: the roll, then the result");
+        t.close(2_000, 2_010);
+        t.land(&[1; 32], 2_009);
+        assert_eq!(t.deadline, 2_009 + RESULT_SECS, "a slow answer is still on show for the full time");
+        assert!(!t.stopped(2_009) && t.stopped(2_009 + RESULT_SECS), "overdue counts as stopped");
+        t.deadline = 0;
+        assert!(t.stopped(2_009));
+    }
+
+    #[test]
+    fn players_are_seated_refreshed_dropped_when_idle_and_capped() {
+        let mut s = Seated::new(0);
+        assert!(!s.anyone(0));
+        s.sit(&[1; 32], 100).unwrap();
+        s.sit(&[2; 32], 150).unwrap();
+        s.sit(&[1; 32], 200).unwrap();
+        assert_eq!(s.count, 2, "joining again refreshes");
+        assert!(s.anyone(150 + SEATED_IDLE_SECS - 1));
+        s.prune(200 + SEATED_IDLE_SECS - 1);
+        assert_eq!((s.count, s.players[0]), (1, [1; 32]), "the one who went idle is dropped");
+        assert!(!s.anyone(200 + SEATED_IDLE_SECS));
+        s.leave(&[1; 32]);
+        s.leave(&[9; 32]);
+        assert_eq!(s.count, 0);
+        for i in 0..MAX_SEATED as u8 {
+            s.sit(&[i + 10; 32], 1_000).unwrap();
+        }
+        assert!(s.sit(&[99; 32], 1_000).is_err(), "full");
+        assert!(s.sit(&[99; 32], 1_000 + SEATED_IDLE_SECS).is_ok(), "a seat freed by going idle");
+        s.leave(&[99; 32]);
+        assert_eq!(s.count, 0);
     }
 }

@@ -33,11 +33,19 @@ pub const IDENTITY_BUMP: u8 = 253;
 pub const ORACLE_QUEUE: Pubkey = Pubkey::from_str_const("5hBR571xnXppuCPveTrctfTU7tJLSN94nq7kv7FRK5Tc");
 pub const SLOT_HASHES: Pubkey = Pubkey::from_str_const("SysvarS1otHashes111111111111111111111111111");
 
-/// How long a table takes bets once a round is open: the first bet opens it, and every bet at the
-/// table in this time rides the same ball. Long enough for the players round the wheel to see the
-/// first chips go down and put theirs beside them; short enough that the first one is not kept
-/// waiting.
-pub const BETTING_SECS: i64 = 15;
+/// How long a table takes bets once a round is open. While anyone is seated the wheel rolls on by
+/// itself — betting, the ball, its result, the next betting — whether or not anyone bets; every bet
+/// at the table in the window rides the same ball.
+pub const BETTING_SECS: i64 = 18;
+/// How long the ball rolls once the betting shuts, as the people at the table watch it: the next
+/// round opens no sooner than this and [`RESULT_SECS`] after the betting shut.
+pub const SPIN_SECS: i64 = 6;
+/// How long a landed ball is on show before the next round opens.
+pub const RESULT_SECS: i64 = 5;
+/// How long a player stays seated without joining again or betting: the floor stands a player up
+/// after the same five minutes without a bet, and a page that closed without leaving is taken to
+/// have left after it.
+pub const SEATED_IDLE_SECS: i64 = 300;
 
 /// How long the ball may stay in the air before the oracle is asked again. An answer usually
 /// lands within a couple of seconds.

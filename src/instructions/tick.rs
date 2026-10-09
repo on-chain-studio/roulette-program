@@ -3,21 +3,26 @@ use casino_core::chain::*;
 use casino_core::{pda, task, vrf, CoreError};
 
 use crate::constants::{HOUSE, HOUSE_BUMP, IDENTITY, IDENTITY_BUMP, SPIN_TIMEOUT_SECS};
-use crate::state::table::{Bettors, Phase, Table};
+use crate::state::table::{Bettors, Phase, Seated, Table};
 use crate::utils::round;
 
-/// The table's round running itself, fired every second by the task the round's first bet
-/// scheduled. Every move is gated by the phase and the clock, so an early or a repeated fire does
-/// nothing, and it is permissionless: anyone holding the same accounts may crank a round whose
-/// task has run out.
+/// The table's round running itself, fired every second by the round's task. Every move is gated
+/// by the phase and the clock, so an early or a repeated fire does nothing, and it is
+/// permissionless: anyone holding the same accounts may crank a round whose task has run out.
 ///
 /// At the first fire past the betting deadline the round closes — no bet joins it from then on —
 /// and the house asks the VRF for the ball, the callback named with the table and every spin in
-/// the round. If the ball has not landed `SPIN_TIMEOUT_SECS` later, it asks again; a late first
-/// answer then finds the round landed and is refused. Once the round has landed, or the table has
-/// moved on to a later one, the tick cancels its own task.
-/// Accounts: [table (w), bettors, house (w), magic_context (w), magic_program, identity,
-///            oracle_queue (w), slot_hashes, system_program, vrf_program]
+/// the round; a round nobody bet in gets its ball all the same, so the people at the table see the
+/// wheel turn. If the ball has not landed `SPIN_TIMEOUT_SECS` later, it asks again; a late first
+/// answer then finds the round landed and is refused. Once the ball has been on show its time
+/// (the table's deadline), the wheel rolls on: the next round opens, with its own task, if anyone
+/// is still seated, and the wheel stops if nobody is. Either way this round's task cancels itself,
+/// as it does once the table has moved on to a later round.
+///
+/// A task scheduled before the seated list existed names one account fewer; with no list it takes
+/// nobody to be seated, and stops the wheel when its round has landed.
+/// Accounts: [table (w), bettors (w), house (w), magic_context (w), magic_program, identity,
+///            oracle_queue (w), slot_hashes, system_program, vrf_program, seated? (w)]
 #[derive(BorshDeserialize, BorshSerialize)]
 pub struct Tick {
     pub round: u64,
@@ -38,6 +43,7 @@ impl Tick {
         slot_hashes: &AccountInfo,
         system_program: &AccountInfo,
         vrf_program: &AccountInfo,
+        seated_account: Option<&AccountInfo>,
     ) -> ProgramResult {
         let program_id = &crate::ID;
         if *house.address() != HOUSE || *identity.address() != IDENTITY {
@@ -49,41 +55,64 @@ impl Tick {
         let id = Table::seeds(t.id);
         pda::validate(program_id, table_account, &[b"table", &id])?;
         pda::validate(program_id, bettors_account, &[b"bettors", &id])?;
+        if let Some(seated) = seated_account {
+            pda::validate(program_id, seated, &[b"seated", &id])?;
+        }
+        let stop = || task::cancel(house, house_seeds, magic_context, magic_program, round::tick_id(table_account.address(), self.round));
 
-        if t.round != self.round || t.phase() == Phase::Landed {
-            // This round is over. Its own task stops here; a fire for a round still to come (a
-            // hand-cranked tick) is nothing.
-            if self.round <= t.round {
-                return task::cancel(house, house_seeds, magic_context, magic_program, round::tick_id(table_account.address(), self.round));
-            }
-            return Ok(());
+        if t.round != self.round {
+            // The table has moved on: this round's task stops here. A fire for a round still to
+            // come (a hand-cranked tick) is nothing.
+            return if self.round < t.round { stop() } else { Ok(()) };
         }
 
         let now = unix_timestamp()?;
-        if now < t.deadline {
-            return Ok(());
+        match t.phase() {
+            Phase::Landed if t.deadline == 0 => stop(),
+            Phase::Landed if now < t.deadline => Ok(()),
+            Phase::Landed => {
+                // The ball has been on show its time. Whoever is still seated keeps the wheel
+                // rolling; nobody seated stops it.
+                let anyone = match seated_account.filter(|s| s.data_len() > 0) {
+                    Some(seated) => {
+                        let s = Seated::load_mut(seated)?;
+                        s.prune(now);
+                        s.anyone(now)
+                    }
+                    None => false,
+                };
+                if anyone {
+                    let next = t.open(Bettors::load_mut(bettors_account)?, now)?;
+                    let seated = seated_account.map(|s| *s.address()).unwrap_or_default();
+                    round::schedule_tick(house, house_seeds, magic_context, magic_program, table_account.address(), bettors_account.address(), &seated, next)?;
+                } else {
+                    t.deadline = 0;
+                }
+                stop()
+            }
+            Phase::Betting | Phase::Spinning if now < t.deadline => Ok(()),
+            phase => {
+                // Betting past its deadline closes; a ball in the air past its own is asked for
+                // again. Either way the ball is asked for, for every spin in the round — none, if
+                // nobody bet.
+                if phase == Phase::Betting {
+                    t.close(now, now + SPIN_TIMEOUT_SECS);
+                } else {
+                    t.deadline = now + SPIN_TIMEOUT_SECS;
+                }
+                let b = Bettors::read(bettors_account)?;
+                let spins = if b.round == t.round { b.listed() } else { &[] };
+                vrf::request_randomness(
+                    program_id, house, identity, IDENTITY_BUMP, oracle_queue, system_program, slot_hashes, vrf_program,
+                    round::caller_seed(table_account.address(), t.round),
+                    crate::RouletteInstruction::CALLBACK_ROUND.to_le_bytes(),
+                    round::callback_metas(table_account.address(), spins),
+                    // The round rides the callback, so an answer for an earlier round can never land.
+                    t.round.to_le_bytes().to_vec(),
+                    house_seeds,
+                    true,
+                )
+            }
         }
-        // Betting past its deadline closes; a ball in the air past its own is asked for again.
-        let b = Bettors::read(bettors_account)?;
-        let spins = if b.round == t.round { b.listed() } else { &[] };
-        if spins.is_empty() {
-            // Unreachable — a round is opened by a bet — but a round with nobody in it has no ball
-            // to throw.
-            t.phase = Phase::Landed as u8;
-            t.deadline = 0;
-            return Ok(());
-        }
-        t.phase = Phase::Spinning as u8;
-        t.deadline = now + SPIN_TIMEOUT_SECS;
-        vrf::request_randomness(
-            program_id, house, identity, IDENTITY_BUMP, oracle_queue, system_program, slot_hashes, vrf_program,
-            round::caller_seed(table_account.address(), t.round),
-            crate::RouletteInstruction::CALLBACK_ROUND.to_le_bytes(),
-            round::callback_metas(table_account.address(), spins),
-            // The round rides the callback, so an answer for an earlier round can never land.
-            t.round.to_le_bytes().to_vec(),
-            house_seeds,
-            true,
-        )
     }
 }

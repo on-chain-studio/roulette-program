@@ -1,14 +1,22 @@
-//! A table's round: opened by its first bet, closed by its own task at the deadline, landed by one
-//! VRF callback for every spin in it. What every step names is here, so the task the first bet
-//! schedules, the request the task makes and the callback the oracle sends agree on one list.
+//! A table's round: opened when the wheel starts (the first player to sit down, or a bet at a
+//! still wheel) and then by the last round's own task while anyone is seated, closed by its task at
+//! the deadline, landed by one VRF callback for every spin in it. What every step names is here, so
+//! the task, the request the task makes and the callback the oracle sends agree on one list.
 
 use casino_core::chain::*;
 use casino_core::ids::VRF_PROGRAM;
 use casino_core::magicblock::{MAGIC_CONTEXT_ID, MAGIC_PROGRAM_ID};
-use casino_core::{observe, task, vrf};
+use casino_core::magicblock::create_ephemeral_account;
+use casino_core::{observe, pda, permission, task, vrf, CoreError};
 
 use crate::constants::{HOUSE, IDENTITY, ORACLE_QUEUE, SLOT_HASHES, TICK_ITERATIONS, TICK_MS};
+use crate::state::table::{Bettors, Seated, Table};
 use crate::RouletteInstruction as ix;
+
+/// `["seated", id]`.
+pub fn seated_key(table_id: u64) -> Pubkey {
+    Pubkey::find_program_address(&[b"seated", &Table::seeds(table_id)], &crate::ID).0
+}
 
 /// The task a round runs under: one per table and round, so a later round's never replaces it.
 pub fn tick_id(table: &Pubkey, round: u64) -> u64 {
@@ -17,16 +25,16 @@ pub fn tick_id(table: &Pubkey, round: u64) -> u64 {
 
 /// The `Tick` the round's task fires, on the accounts it is scheduled with. Every key is fixed:
 /// the table's own, and the program's and the rollup's constants.
-/// Accounts: [table (w), bettors, house (w), magic_context (w), magic_program, identity,
-///            oracle_queue (w), slot_hashes, system_program, vrf_program]
-pub fn tick_instruction(table: &Pubkey, bettors: &Pubkey, round: u64) -> Instruction {
+/// Accounts: [table (w), bettors (w), house (w), magic_context (w), magic_program, identity,
+///            oracle_queue (w), slot_hashes, system_program, vrf_program, seated (w)]
+pub fn tick_instruction(table: &Pubkey, bettors: &Pubkey, seated: &Pubkey, round: u64) -> Instruction {
     let mut data = ix::TICK.to_le_bytes().to_vec();
     data.extend_from_slice(&round.to_le_bytes());
     Instruction {
         program_id: crate::ID,
         accounts: vec![
             AccountMeta::new(*table, false),
-            AccountMeta::new_readonly(*bettors, false),
+            AccountMeta::new(*bettors, false),
             AccountMeta::new(HOUSE, false),
             AccountMeta::new(MAGIC_CONTEXT_ID, false),
             AccountMeta::new_readonly(MAGIC_PROGRAM_ID, false),
@@ -35,13 +43,16 @@ pub fn tick_instruction(table: &Pubkey, bettors: &Pubkey, round: u64) -> Instruc
             AccountMeta::new_readonly(SLOT_HASHES, false),
             AccountMeta::new_readonly(SYSTEM_PROGRAM, false),
             AccountMeta::new_readonly(VRF_PROGRAM, false),
+            AccountMeta::new(*seated, false),
         ],
         data,
     }
 }
 
 /// Schedules the round's task. Its first fire comes at once and finds the window open; the fire
-/// after the deadline closes it.
+/// after the deadline closes it, and the fires after the ball has landed open the next round or
+/// stop the wheel.
+#[allow(clippy::too_many_arguments)]
 pub fn schedule_tick(
     house: &AccountInfo,
     house_seeds: &[&[u8]],
@@ -49,12 +60,72 @@ pub fn schedule_tick(
     magic_program: &AccountInfo,
     table: &Pubkey,
     bettors: &Pubkey,
+    seated: &Pubkey,
     round: u64,
 ) -> ProgramResult {
     task::schedule(
         house, house_seeds, magic_context, magic_program,
-        &tick_instruction(table, bettors, round), tick_id(table, round), TICK_MS, TICK_ITERATIONS,
+        &tick_instruction(table, bettors, seated, round), tick_id(table, round), TICK_MS, TICK_ITERATIONS,
     )
+}
+
+/// A table's accounts, made the first time the table is played and kept: the table (public), its
+/// bettors' list and, when `seated` is given, its seated list (both private from birth). The house
+/// sponsors them all, as it does the spins. Returns nothing it made; the accounts hold them.
+#[allow(clippy::too_many_arguments)]
+pub fn make_wheel(
+    program_id: &Pubkey,
+    table_id: u64,
+    table: &AccountInfo,
+    bettors: &AccountInfo,
+    bettors_permission: &AccountInfo,
+    seated: Option<(&AccountInfo, &AccountInfo)>,
+    house: &AccountInfo,
+    house_seeds: &[&[u8]],
+    ephemeral_vault: &AccountInfo,
+    magic_program: &AccountInfo,
+    permission_program: &AccountInfo,
+) -> ProgramResult {
+    let id = Table::seeds(table_id);
+    let table_bump = pda::validate(program_id, table, &[b"table", &id])?;
+    let bettors_bump = pda::validate(program_id, bettors, &[b"bettors", &id])?;
+    if *bettors_permission.address() != permission::address(bettors.address()) {
+        return Err(CoreError::InvalidPDA.into());
+    }
+    if table.data_len() == 0 {
+        create_ephemeral_account(house, table, ephemeral_vault, magic_program, Table::SIZE as u32, &[house_seeds, &[b"table", &id, &[table_bump]]])?;
+        table.try_borrow_mut_data()?[..Table::SIZE].copy_from_slice(bytemuck::bytes_of(&Table::new(table_id)));
+    }
+    let bettors_seeds: &[&[u8]] = &[b"bettors", &id, &[bettors_bump]];
+    if bettors.data_len() == 0 {
+        create_ephemeral_account(house, bettors, ephemeral_vault, magic_program, Bettors::SIZE as u32, &[house_seeds, bettors_seeds])?;
+        bettors.try_borrow_mut_data()?[..Bettors::SIZE].copy_from_slice(bytemuck::bytes_of(&Bettors::new(table_id)));
+    }
+    if bettors_permission.data_len() == 0 {
+        permission::create_ephemeral(
+            permission_program, bettors, bettors_seeds, bettors_permission,
+            house, house_seeds, ephemeral_vault, magic_program, crate::instructions::resolve_bet::bettors_members(),
+            casino_core::magicblock::MEMBER_READ,
+        )?;
+    }
+    let Some((seated, seated_permission)) = seated else { return Ok(()) };
+    let seated_bump = pda::validate(program_id, seated, &[b"seated", &id])?;
+    if *seated_permission.address() != permission::address(seated.address()) {
+        return Err(CoreError::InvalidPDA.into());
+    }
+    let seated_seeds: &[&[u8]] = &[b"seated", &id, &[seated_bump]];
+    if seated.data_len() == 0 {
+        create_ephemeral_account(house, seated, ephemeral_vault, magic_program, Seated::SIZE as u32, &[house_seeds, seated_seeds])?;
+        seated.try_borrow_mut_data()?[..Seated::SIZE].copy_from_slice(bytemuck::bytes_of(&Seated::new(table_id)));
+    }
+    if seated_permission.data_len() == 0 {
+        // Nobody but the program: only its own instructions touch the list.
+        permission::create_ephemeral(
+            permission_program, seated, seated_seeds, seated_permission,
+            house, house_seeds, ephemeral_vault, magic_program, Vec::new(), casino_core::magicblock::MEMBER_READ,
+        )?;
+    }
+    Ok(())
 }
 
 /// The accounts the round's VRF callback is called with, after the identity that signs it: the
