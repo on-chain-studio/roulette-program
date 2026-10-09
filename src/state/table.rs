@@ -167,6 +167,20 @@ impl Table {
     pub fn load_mut<'a>(account: &AccountInfo) -> Result<&'a mut Self, ProgramError> {
         cast_mut(account, DISCRIMINATOR, VERSION)
     }
+
+    /// A copy, for an instruction that only reads the table.
+    pub fn read(account: &AccountInfo) -> Result<Self, ProgramError> {
+        if !account.owned_by(&crate::ID) {
+            return Err(ProgramError::IllegalOwner);
+        }
+        let data = account.try_borrow()?;
+        let bytes = data.get(..Self::SIZE).ok_or(ProgramError::InvalidAccountData)?;
+        let t = bytemuck::try_pod_read_unaligned::<Self>(bytes).map_err(|_| ProgramError::InvalidAccountData)?;
+        if t.discriminator != DISCRIMINATOR || t.version != VERSION {
+            return Err(ProgramError::InvalidAccountData);
+        }
+        Ok(t)
+    }
 }
 
 impl Bettors {
@@ -228,6 +242,20 @@ impl Seated {
 
     pub fn load_mut<'a>(account: &AccountInfo) -> Result<&'a mut Self, ProgramError> {
         cast_mut(account, SEATED_DISCRIMINATOR, SEATED_VERSION)
+    }
+
+    /// A copy, for the tick, which only reads who is seated.
+    pub fn read(account: &AccountInfo) -> Result<Self, ProgramError> {
+        if !account.owned_by(&crate::ID) {
+            return Err(ProgramError::IllegalOwner);
+        }
+        let data = account.try_borrow()?;
+        let bytes = data.get(..Self::SIZE).ok_or(ProgramError::InvalidAccountData)?;
+        let s = bytemuck::try_pod_read_unaligned::<Self>(bytes).map_err(|_| ProgramError::InvalidAccountData)?;
+        if s.discriminator != SEATED_DISCRIMINATOR || s.version != SEATED_VERSION {
+            return Err(ProgramError::InvalidAccountData);
+        }
+        Ok(s)
     }
 
     fn len(&self) -> usize {

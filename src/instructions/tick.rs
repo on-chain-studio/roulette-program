@@ -22,7 +22,7 @@ use crate::utils::round;
 /// A task scheduled before the seated list existed names one account fewer; with no list it takes
 /// nobody to be seated, and stops the wheel when its round has landed.
 /// Accounts: [table (w), bettors (w), house (w), magic_context (w), magic_program, identity,
-///            oracle_queue (w), slot_hashes, system_program, vrf_program, seated? (w)]
+///            oracle_queue (w), slot_hashes, system_program, vrf_program, seated?]
 #[derive(BorshDeserialize, BorshSerialize)]
 pub struct Tick {
     pub round: u64,
@@ -73,12 +73,10 @@ impl Tick {
             Phase::Landed => {
                 // The ball has been on show its time. Whoever is still seated keeps the wheel
                 // rolling; nobody seated stops it.
+                // Read, never written here: someone idle past the time does not count, and the next
+                // player to sit down clears them out.
                 let anyone = match seated_account.filter(|s| s.data_len() > 0) {
-                    Some(seated) => {
-                        let s = Seated::load_mut(seated)?;
-                        s.prune(now);
-                        s.anyone(now)
-                    }
+                    Some(seated) => Seated::read(seated)?.anyone(now),
                     None => false,
                 };
                 if anyone {

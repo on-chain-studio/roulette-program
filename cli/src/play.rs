@@ -1,6 +1,6 @@
 //! One real spin on devnet, end to end, the way a browser client plays one: the player's ledger
 //! funded and in session on the rollup, a session key signing every move, the layout settled onto
-//! the spin in the table's round, the table's ball, and the collect that pays it.
+//! the spin in the table's round, the table's ball, and the house paying it by itself.
 
 use anyhow::{bail, Result};
 use casino_core::ids::{PERMISSION_PROGRAM, VAULT_PROGRAM, VRF_PROGRAM};
@@ -154,7 +154,17 @@ impl Round<'_, '_> {
         self.wait(COLLECTED, "the spin collected").await.map(|_| ())
     }
 
-    /// Finishes a spin an earlier run left behind; collecting it is the only way to bet again.
+    /// Waits for the house to pay the spin by itself, as its ball comes to rest; collects it here
+    /// only if the house has not. Whether the house paid.
+    async fn paid(&self) -> Result<bool> {
+        if self.wait(COLLECTED, "the house paying the spin").await.is_ok() {
+            return Ok(true);
+        }
+        self.collect().await?;
+        Ok(false)
+    }
+
+    /// Finishes a spin an earlier run left behind; a collected spin is the only one to bet again on.
     /// Nothing is left to decide on a roulette spin, so any key may play it out.
     async fn finish_leftover(&self) -> Result<bool> {
         let Some(spin) = self.spin().await? else { return Ok(false) };
@@ -170,7 +180,7 @@ impl Round<'_, '_> {
                 self.reveal("the leftover spin").await?;
             }
         }
-        self.collect().await?;
+        self.paid().await?;
         Ok(true)
     }
 }
@@ -219,11 +229,15 @@ pub async fn play(chain: &Chain, wallet: &Keypair, table: u64, close: bool) -> R
         _ => bail!("the table does not show the ball the spin landed on"),
     }
 
-    println!("4. collect");
-    round.collect().await?;
+    println!("4. payout");
+    if round.paid().await? {
+        println!("  ✅ the house paid it by itself");
+    } else {
+        println!("  ⚠  the house had not paid it after a minute: collected it here");
+    }
     let after = player.ledger_at(&round.at).await?.map(|l| l.sol).unwrap_or(0);
     let delta = after as i128 - before as i128;
-    println!("  ✅ collected. ledger {}{} SOL this spin", if delta >= 0 { "+" } else { "-" }, sol(delta.unsigned_abs() as u64));
+    println!("  ✅ ledger {}{} SOL this spin", if delta >= 0 { "+" } else { "-" }, sol(delta.unsigned_abs() as u64));
     if delta != owed as i128 - stake as i128 {
         // The rollup's read can trail the settle by a moment; worth a look, not a failed run.
         println!("  ⚠  the ledger moved {delta} lamports; the spin should have moved {}", owed as i128 - stake as i128);
