@@ -57,6 +57,7 @@ pub mod instructions {
     pub mod leave_table;
     pub mod request_pull_back;
     pub mod resolve_pull_back;
+    pub mod pay_spin;
 }
 
 pub mod state;
@@ -613,6 +614,24 @@ impl Roulette {
         Ok(args.process(
             receipt.info.as_view(), vault_authority.info.as_view(), house.info.as_view(), spin.info.as_view(),
             table.info.as_view(), bettors.info.as_view(), analytics.info.as_view(), ephemeral_vault.info.as_view(),
+        )?)
+    }
+
+    /// The house paying a landed spin by itself, fired by the task the ball's callback schedules.
+    #[instruction(discriminator = 31)]
+    pub fn pay_spin<'a>(
+        &self,
+        house: &mut Account<'a>,
+        house_ledger: &mut Account<'a>,
+        spin: &mut Account<'a>,
+        player_ledger: &mut Account<'a>,
+        table: &Account<'a>,
+        vault_program: &Account<'a>,
+        analytics: &mut Account<'a>,
+    ) -> Result<()> {
+        Ok(pay_spin::PaySpin.process(
+            house.info.as_view(), house_ledger.info.as_view(), spin.info.as_view(), player_ledger.info.as_view(),
+            table.info.as_view(), vault_program.info.as_view(), analytics.info.as_view(),
         )?)
     }
 }

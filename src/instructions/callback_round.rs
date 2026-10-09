@@ -6,11 +6,13 @@ use crate::constants::{HOUSE, HOUSE_BUMP};
 use crate::instructions::request_collect::payout;
 use crate::state::spin::{Spin, SpinStatus};
 use crate::state::table::{Phase, Table};
+use crate::utils::round;
 
 /// The VRF oracle's answer for a table's round: 32 bytes of randomness signed by the VRF identity
 /// scoped to this program. The ball lands on the table — its number, its seed, the history — and
 /// on every spin in the round, each priced as the collect will price it; then the house schedules
-/// the floor's publish of each spin a station watches.
+/// each spin's payout (`PaySpin`, once the ball has rolled) and the floor's publish of each spin a
+/// station watches.
 ///
 /// One spin can never keep the ball off the others: a spin that is no longer in this round (closed
 /// by the admin since, or anything that is not a spin of this table's round still waiting) is
@@ -47,8 +49,9 @@ impl CallbackRound {
         let number = t.land(&self.randomness, unix_timestamp()?);
         let (table_id, round) = (t.id, t.round);
 
+        let payer = (!spins.is_empty()).then(round::Payer::new);
         for spin_account in spins {
-            self.land(program_id, spin_account, table_id, round, number, publish)?;
+            self.land(program_id, spin_account, table_account, table_id, round, number, publish, payer.as_ref())?;
         }
         Ok(())
     }
@@ -56,14 +59,17 @@ impl CallbackRound {
     /// The ball, on one spin of the round, and its publish if a station watches it. A spin that
     /// is not this round's, waiting at this table, is left as it is.
     #[inline(always)]
+    #[allow(clippy::too_many_arguments)]
     fn land(
         &self,
         program_id: &Pubkey,
         spin_account: &AccountInfo,
+        table_account: &AccountInfo,
         table_id: u64,
         round: u64,
         number: u8,
         publish: &[AccountInfo],
+        payer: Option<&round::Payer>,
     ) -> ProgramResult {
         // Owned by this program and reading as a spin at this layout: only `resolve_bet` writes
         // one, at the player's PDA, so the address needs no search.
@@ -85,6 +91,14 @@ impl CallbackRound {
         };
         spin.seed = self.randomness;
         spin.status = SpinStatus::Rolled as u64;
+        let user = Pubkey::new_from_array(spin.user);
+        // The house pays it by itself, as the ball comes to rest.
+        if let Some(payer) = payer {
+            payer.schedule(
+                &publish[0], &[b"house", &[HOUSE_BUMP]], &publish[1], &publish[2], spin_account.address(), &user,
+                table_account.address(), round,
+            )?;
+        }
 
         let Some(mut trailer) = Spin::observable(spin_account) else { return Ok(()) };
         trailer.status = observe::RESULT;
@@ -98,7 +112,7 @@ impl CallbackRound {
         }
         observe::schedule_publish(
             program_id, &publish[0], &[b"house", &[HOUSE_BUMP]], &publish[1], &publish[2],
-            spin_account, &trailer.observer, &spin.user,
+            spin_account, &trailer.observer, &user.to_bytes(),
         )
     }
 }

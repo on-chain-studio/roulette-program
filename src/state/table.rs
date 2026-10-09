@@ -167,6 +167,20 @@ impl Table {
     pub fn load_mut<'a>(account: &AccountInfo) -> Result<&'a mut Self, ProgramError> {
         cast_mut(account, DISCRIMINATOR, VERSION)
     }
+
+    /// A copy, for an instruction that only reads the table.
+    pub fn read(account: &AccountInfo) -> Result<Self, ProgramError> {
+        if !account.owned_by(&crate::ID) {
+            return Err(ProgramError::IllegalOwner);
+        }
+        let data = account.try_borrow()?;
+        let bytes = data.get(..Self::SIZE).ok_or(ProgramError::InvalidAccountData)?;
+        let t = bytemuck::try_pod_read_unaligned::<Self>(bytes).map_err(|_| ProgramError::InvalidAccountData)?;
+        if t.discriminator != DISCRIMINATOR || t.version != VERSION {
+            return Err(ProgramError::InvalidAccountData);
+        }
+        Ok(t)
+    }
 }
 
 impl Bettors {

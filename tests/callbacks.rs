@@ -983,6 +983,11 @@ struct Task {
     data: Vec<u8>,
 }
 
+/// The tasks scheduled since the last reset: the floor's publishes, then the spins' payouts.
+fn publishes_and_pays() -> (Vec<Task>, Vec<Task>) {
+    magic_calls(6).iter().map(|c| scheduled(c)).partition(|t| !(t.program == program() && t.data == 31u64.to_le_bytes()))
+}
+
 fn scheduled(call: &[u8]) -> Task {
     let u64_at = |at: usize| u64::from_le_bytes(call[at..at + 8].try_into().unwrap());
     assert_eq!(call[..4], 6u32.to_le_bytes(), "a schedule");
@@ -1869,11 +1874,17 @@ fn two_players_at_one_table_are_paid_on_one_ball() {
     // 17 is black, in the second dozen: Ada's straight-up pays 0.72 and her red loses; Bo's black
     // pays 0.4 and his first dozen loses.
     assert_eq!((ada.trailer_after(&world).unwrap().paid, bo.trailer_after(&world).unwrap().paid), (36 * SOL / 50, 2 * SOL / 5));
-    let publishes = magic_calls(6);
+    let (publishes, pays) = publishes_and_pays();
     assert_eq!(publishes.len(), 1, "Ada's station is told; nobody watches Bo");
-    let task = scheduled(&publishes[0]);
+    let task = &publishes[0];
     assert_eq!(task.id, observe::publish_id(&roulette::ID, &core_key(&ada.spin)));
     assert_eq!(task.accounts[1], (seat, false, true));
+    // Both are paid by the house, as the ball comes to rest.
+    let ids: Vec<u64> = pays.iter().map(|t| t.id).collect();
+    let pay_id = |p: &Player| roulette::utils::round::pay_id(&core_key(&p.spin), 4);
+    assert_eq!(ids, vec![pay_id(&ada), pay_id(&bo)]);
+    assert_eq!((pays[0].interval, pays[0].iterations), (roulette::constants::PAY_MS, roulette::constants::PAY_ATTEMPTS));
+    assert_eq!(pays[0].accounts[2..5], [(ada.spin, false, true), (fixed(casino_core::vault::ledger(&core_key(&ada.user))), false, true), (table_key(0), false, false)]);
 
     // A late second answer for the round is refused whole.
     let r = run(&mut m, &mut world, &answer(&request, [9; 32]));
@@ -1935,7 +1946,9 @@ fn a_spin_that_left_the_round_is_passed_over() {
     assert_eq!((s.number, s.seed), (5, seed));
     let (s, _, _) = players[1].spin_after(&result.resulting_accounts);
     assert_eq!(s.number, 17, "a collected spin keeps its last ball");
-    assert!(calls_to(magic()).is_empty(), "nobody watched");
+    let (publishes, pays) = publishes_and_pays();
+    assert!(publishes.is_empty(), "nobody watched");
+    assert_eq!(pays.len(), 2, "the two that landed are paid");
 }
 
 #[test]
@@ -1987,7 +2000,8 @@ fn a_full_round_lands_within_the_callback_s_budget() {
         let result = mollusk().process_instruction(&ix, &named(&ix, &accounts));
         assert_eq!(result.raw_result, Ok(()));
         assert!(players.iter().all(|p| p.spin_after(&result.resulting_accounts).0.status == SpinStatus::Rolled as u64));
-        assert_eq!(magic_calls(6).len(), if watched { MAX_BETTORS } else { 0 });
+        let (publishes, pays) = publishes_and_pays();
+        assert_eq!((publishes.len(), pays.len()), (if watched { MAX_BETTORS } else { 0 }, MAX_BETTORS));
         println!(
             "callback_round, {MAX_BETTORS} spins of 16 bets, {}: {} CU",
             if watched { "each watched" } else { "unwatched" },
@@ -2385,4 +2399,86 @@ fn taking_chips_back_asks_the_vault_for_the_difference_house_to_player() {
     println!("request_pull_back: {} CU (the vault's own work not included)", result.compute_units_consumed);
     assert_eq!(run(&request_pull_back(&player, &player.user, vec![])).raw_result, Ok(()), "the wallet itself may");
     assert_eq!(run(&request_pull_back(&player, &Pubkey::new_unique(), vec![])).raw_result, core(casino_core::CoreError::Unauthorized), "nobody else");
+}
+
+// ── the house paying ───────────────────────────────────────────────────────────────────────
+
+fn pay_spin(player: &Player, table_id: u64) -> Instruction {
+    let payer = roulette::utils::round::Payer::new();
+    instruction_of(payer.instruction(&core_key(&player.spin), &casino_core::vault::ledger(&core_key(&player.user)), &core_key(&table_key(table_id))))
+}
+
+/// The house paying `player`'s fixture spin (red 0.1 and 17 at 0.01, its ball landed on `number`)
+/// in round 9 of table 0, whose betting shut `closed` seconds ago.
+fn paid(player: &Player, status: SpinStatus, number: u8, closed: i64) -> mollusk_svm::result::InstructionResult {
+    let ix = pay_spin(player, 0);
+    let mut spin = waiting(player, 0, 9, [0; 32]);
+    {
+        let s = bytemuck::from_bytes_mut::<Spin>(&mut spin.data[..Spin::SIZE]);
+        s.status = status as u64;
+        s.number = number;
+    }
+    let mut wheel = Wheel::landed(0, 9);
+    wheel.table.closed_at = (NOW - closed) as u32;
+    let mut known = wheel.accounts().to_vec();
+    known.push((player.spin, spin));
+    known.push((pda(&[b"analytics"]), books(false)));
+    known.push((vault(), builtin(vault(), "fake_vault")));
+    mollusk().process_instruction(&ix, &named(&ix, &known))
+}
+
+#[test]
+#[ignore = "needs cargo build-sbf"]
+fn the_house_pays_a_landed_spin_once_its_ball_has_rolled() {
+    let player = Player::new();
+    let spin = roulette::constants::SPIN_SECS;
+    // On 17: the straight-up pays 0.36, the red loses.
+    let result = paid(&player, SpinStatus::Rolled, 17, spin - 1);
+    assert_eq!(result.raw_result, Ok(()));
+    assert!(calls_to(vault()).is_empty(), "the ball is still rolling for the people at the table");
+    assert_eq!(player.spin_after(&result.resulting_accounts).0.status, SpinStatus::Rolled as u64);
+
+    let result = paid(&player, SpinStatus::Rolled, 17, spin);
+    assert_eq!(result.raw_result, Ok(()));
+    let settles = calls_to(vault());
+    assert_eq!(settles.len(), 1);
+    assert_eq!(settles[0][40..48], (36 * SOL / 100).to_le_bytes(), "what the layout returns on 17");
+    let (s, _, _) = player.spin_after(&result.resulting_accounts);
+    assert_eq!(s.status, SpinStatus::Collected as u64, "free for the next bet");
+    let trailer = player.trailer_after(&result.resulting_accounts).unwrap();
+    assert_eq!((trailer.status, trailer.paid), (observe::SETTLED, 36 * SOL / 100));
+    let (a, _) = books_after(&result.resulting_accounts);
+    assert_eq!((row(&a.payouts, [0; 32]), a.spins_collected[0]), (36 * SOL / 100, 1));
+    println!("pay_spin, a win: {} CU (the vault's own work not included)", result.compute_units_consumed);
+
+    // A loss moves nothing and is collected all the same.
+    let result = paid(&player, SpinStatus::Rolled, 2, spin);
+    assert_eq!(result.raw_result, Ok(()));
+    assert!(calls_to(vault()).is_empty());
+    assert_eq!(player.spin_after(&result.resulting_accounts).0.status, SpinStatus::Collected as u64);
+
+    // Collected already (the player did it themselves), or still waiting for its ball: nothing.
+    for status in [SpinStatus::Collected, SpinStatus::Bought] {
+        let result = paid(&player, status, 17, spin);
+        assert_eq!(result.raw_result, Ok(()));
+        assert!(calls_to(vault()).is_empty());
+        assert_eq!(player.spin_after(&result.resulting_accounts).0.status, status as u64);
+    }
+}
+
+#[test]
+#[ignore = "needs cargo build-sbf"]
+fn the_house_pays_only_the_spin_s_own_player() {
+    let player = Player::new();
+    let mut ix = pay_spin(&player, 0);
+    let stranger = fixed(casino_core::vault::ledger(&core_key(&Pubkey::new_unique())));
+    ix.accounts[3].pubkey = stranger;
+    let mut spin = waiting(&player, 0, 9, [0; 32]);
+    bytemuck::from_bytes_mut::<Spin>(&mut spin.data[..Spin::SIZE]).status = SpinStatus::Rolled as u64;
+    let mut known = Wheel::landed(0, 9).accounts().to_vec();
+    known.push((player.spin, spin));
+    known.push((pda(&[b"analytics"]), books(false)));
+    known.push((vault(), builtin(vault(), "fake_vault")));
+    assert_eq!(mollusk().process_instruction(&ix, &named(&ix, &known)).raw_result, core(casino_core::CoreError::InvalidPDA));
+    assert!(calls_to(vault()).is_empty());
 }

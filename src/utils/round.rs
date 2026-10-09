@@ -9,7 +9,7 @@ use casino_core::magicblock::{MAGIC_CONTEXT_ID, MAGIC_PROGRAM_ID};
 use casino_core::magicblock::create_ephemeral_account;
 use casino_core::{observe, pda, permission, task, vrf, CoreError};
 
-use crate::constants::{HOUSE, IDENTITY, ORACLE_QUEUE, SLOT_HASHES, TICK_ITERATIONS, TICK_MS};
+use crate::constants::{HOUSE, IDENTITY, ORACLE_QUEUE, PAY_ATTEMPTS, PAY_MS, SLOT_HASHES, TICK_ITERATIONS, TICK_MS};
 use crate::state::table::{Bettors, Seated, Table};
 use crate::RouletteInstruction as ix;
 
@@ -126,6 +126,63 @@ pub fn make_wheel(
         )?;
     }
     Ok(())
+}
+
+/// The task that pays `spin` once its ball has rolled: one per spin and round.
+pub fn pay_id(spin: &Pubkey, round: u64) -> u64 {
+    task::id(&[crate::ID.as_ref(), b"pay", spin.as_ref(), &round.to_le_bytes()])
+}
+
+/// The keys every payout of a round names: the house's ledger and the analytics, searched for once
+/// per ball rather than once per spin.
+pub struct Payer {
+    pub house_ledger: Pubkey,
+    pub analytics: Pubkey,
+}
+
+impl Payer {
+    pub fn new() -> Self {
+        Self {
+            house_ledger: casino_core::vault::ledger(&HOUSE),
+            analytics: Pubkey::find_program_address(&[b"analytics"], &crate::ID).0,
+        }
+    }
+
+    /// The `PaySpin` a landed spin's task fires, paying `player_ledger`.
+    /// Accounts: [house (w), house_ledger (w), spin (w), player_ledger (w), table, vault_program,
+    ///            analytics (w)]
+    pub fn instruction(&self, spin: &Pubkey, player_ledger: &Pubkey, table: &Pubkey) -> Instruction {
+        Instruction {
+            program_id: crate::ID,
+            accounts: vec![
+                AccountMeta::new(HOUSE, false),
+                AccountMeta::new(self.house_ledger, false),
+                AccountMeta::new(*spin, false),
+                AccountMeta::new(*player_ledger, false),
+                AccountMeta::new_readonly(*table, false),
+                AccountMeta::new_readonly(casino_core::ids::VAULT_PROGRAM, false),
+                AccountMeta::new(self.analytics, false),
+            ],
+            data: ix::PAY_SPIN.to_le_bytes().to_vec(),
+        }
+    }
+
+    /// Schedules the task that pays a landed spin.
+    #[allow(clippy::too_many_arguments)]
+    pub fn schedule(
+        &self,
+        house: &AccountInfo,
+        house_seeds: &[&[u8]],
+        magic_context: &AccountInfo,
+        magic_program: &AccountInfo,
+        spin: &Pubkey,
+        user: &Pubkey,
+        table: &Pubkey,
+        round: u64,
+    ) -> ProgramResult {
+        let pay = self.instruction(spin, &casino_core::vault::ledger(user), table);
+        task::schedule(house, house_seeds, magic_context, magic_program, &pay, pay_id(spin, round), PAY_MS, PAY_ATTEMPTS)
+    }
 }
 
 /// The accounts the round's VRF callback is called with, after the identity that signs it: the

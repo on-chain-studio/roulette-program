@@ -57,6 +57,10 @@ pub const SPIN_TIMEOUT_SECS: i64 = 10;
 /// while the ball does not land, and cancels itself at the first fire after it has. Ninety fires
 /// cover the window and seven more asks; a round outliving them waits for a hand-cranked `Tick`.
 pub const TICK_MS: u64 = 1_000;
+/// A landed spin's payout task: fired every `PAY_MS`, at most `PAY_ATTEMPTS` times. It pays at the
+/// first fire once the ball has rolled its `SPIN_SECS`, and the fires after find the spin paid.
+pub const PAY_MS: u64 = 1_000;
+pub const PAY_ATTEMPTS: u64 = 15;
 pub const TICK_ITERATIONS: u64 = 90;
 
 /// Who the analytics permission names: the program and the vault, which are top-level over the
