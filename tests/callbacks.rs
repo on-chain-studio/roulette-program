@@ -2237,3 +2237,152 @@ fn a_round_nobody_bet_in_lands_its_ball_on_the_table() {
     assert_eq!(t.deadline, NOW - 1 + roulette::constants::SPIN_SECS + roulette::constants::RESULT_SECS);
     assert!(calls_to(magic()).is_empty(), "nobody to publish to");
 }
+
+// ── taking chips back ──────────────────────────────────────────────────────────────────────
+
+use roulette::instructions::resolve_pull_back::ResolvePullBack;
+
+fn resolve_pull_back(player: &Player, generation: u64, keep: Vec<PlaceBet>, table_id: u64) -> Instruction {
+    let mut data = 30u64.to_le_bytes().to_vec();
+    data.extend(borsh::to_vec(&ResolvePullBack { human: core_key(&player.user), generation, keep }).unwrap());
+    Instruction::new_with_bytes(
+        program(),
+        &data,
+        vec![
+            AccountMeta::new_readonly(Pubkey::new_unique(), false),
+            AccountMeta::new_readonly(vault_authority(), true),
+            AccountMeta::new(pda(&[b"house"]), false),
+            AccountMeta::new(player.spin, false),
+            AccountMeta::new(table_key(table_id), false),
+            AccountMeta::new(bettors_key(table_id), false),
+            AccountMeta::new(pda(&[b"analytics"]), false),
+            AccountMeta::new_readonly(fixed(casino_core::magicblock::EPHEMERAL_VAULT_ID), false),
+        ],
+    )
+}
+
+/// Books that have taken `lamports` in, and counted `placed` spins at table 0.
+fn books_with(lamports: u64, placed: u64) -> Account {
+    let mut account = books(false);
+    let a = bytemuck::from_bytes_mut::<Analytics>(&mut account.data[..Analytics::SIZE]);
+    a.lamports_in = lamports;
+    a.spins_placed[0] = placed;
+    account
+}
+
+/// Pulls back to `keep` on the fixture spin (red 0.1 and 17 at 0.01, bet 3) waiting in round 9 of
+/// table 0, at `wheel`.
+fn pull_back(player: &Player, keep: Vec<PlaceBet>, wheel: Wheel) -> mollusk_svm::result::InstructionResult {
+    let ix = resolve_pull_back(player, 3, keep, 0);
+    let mut known = wheel.accounts().to_vec();
+    known.push((player.spin, waiting(player, 0, 9, [0; 32])));
+    known.push((pda(&[b"analytics"]), books_with(SOL / 10 + SOL / 100, 1)));
+    mollusk().process_instruction(&ix, &named(&ix, &known))
+}
+
+const RED: PlaceBet = PlaceBet { kind: RED_BET, a: 0, b: 0, amount: SOL / 10 };
+
+#[test]
+#[ignore = "needs cargo build-sbf"]
+fn chips_taken_back_in_part_leave_the_rest_riding_the_ball() {
+    let player = Player::new();
+    let other = Pubkey::new_unique();
+    let result = pull_back(&player, vec![RED], Wheel::betting(0, 9, NOW + 5, &[player.spin, other]));
+    assert_eq!(result.raw_result, Ok(()));
+    let (s, _, _) = player.spin_after(&result.resulting_accounts);
+    assert_eq!((s.status, s.stake, s.count, s.bets[0].amount), (SpinStatus::Bought as u64, SOL / 10, 1, SOL / 10));
+    let trailer = player.trailer_after(&result.resulting_accounts).unwrap();
+    assert_eq!((trailer.status, trailer.stake), (observe::PENDING, SOL / 10), "the floor shows what is left");
+    assert_eq!(Wheel::after(0, &result.resulting_accounts).bettors.count, 2, "still in the round");
+    let (a, _) = books_after(&result.resulting_accounts);
+    assert_eq!((a.lamports_in, a.spins_placed[0]), (SOL / 10, 1), "the 0.01 went back");
+    println!("resolve_pull_back, in part: {} CU", result.compute_units_consumed);
+}
+
+#[test]
+#[ignore = "needs cargo build-sbf"]
+fn a_bet_taken_back_whole_leaves_the_round() {
+    let player = Player::new();
+    let other = Pubkey::new_unique();
+    let result = pull_back(&player, vec![], Wheel::betting(0, 9, NOW + 5, &[player.spin, other]));
+    assert_eq!(result.raw_result, Ok(()));
+    let (s, _, _) = player.spin_after(&result.resulting_accounts);
+    assert_eq!((s.status, s.stake, s.count), (SpinStatus::Collected as u64, 0, 0), "free for the next bet");
+    let trailer = player.trailer_after(&result.resulting_accounts).unwrap();
+    assert_eq!((trailer.status, trailer.stake, trailer.bet[0]), (observe::IDLE, 0, 0), "no chips on the felt");
+    let w = Wheel::after(0, &result.resulting_accounts);
+    assert_eq!((w.bettors.listed(), w.table.bettors), (&[other.to_bytes()][..], 1));
+    let (a, _) = books_after(&result.resulting_accounts);
+    assert_eq!((a.lamports_in, a.spins_placed[0]), (0, 0));
+}
+
+#[test]
+#[ignore = "needs cargo build-sbf"]
+fn only_chips_down_come_back_and_only_while_the_round_takes_bets() {
+    let player = Player::new();
+    let open = || Wheel::betting(0, 9, NOW + 5, &[player.spin]);
+    let invalid = custom(roulette::error::GameError::InvalidBet as u32);
+    let closed = custom(roulette::error::GameError::BettingClosed as u32);
+    assert_eq!(pull_back(&player, vec![RED, PlaceBet { kind: STRAIGHT, a: 17, b: 0, amount: SOL / 50 }], open()).raw_result, invalid, "more than is down");
+    assert_eq!(pull_back(&player, vec![PlaceBet { kind: STRAIGHT, a: 5, b: 0, amount: SOL / 100 }], open()).raw_result, invalid, "a spot never bet");
+    let all = vec![RED, PlaceBet { kind: STRAIGHT, a: 17, b: 0, amount: SOL / 100 }];
+    assert_eq!(pull_back(&player, all, open()).raw_result, invalid, "nothing taken back");
+    assert_eq!(pull_back(&player, vec![PlaceBet { amount: SOL / 200, ..RED }], open()).raw_result, custom(roulette::error::GameError::BetOutOfLimits as u32));
+    assert_eq!(pull_back(&player, vec![RED], Wheel::betting(0, 9, NOW, &[player.spin])).raw_result, closed, "at the deadline");
+    assert_eq!(pull_back(&player, vec![RED], Wheel::spinning(0, 9, NOW + 5, &[player.spin])).raw_result, closed, "the ball in the air");
+    assert_eq!(pull_back(&player, vec![RED], Wheel::betting(0, 10, NOW + 5, &[])).raw_result, closed, "another round");
+
+    // A pull-back for an earlier bet on the spin, or not settled by the vault, is refused.
+    let ix = resolve_pull_back(&player, 2, vec![RED], 0);
+    let mut known = open().accounts().to_vec();
+    known.push((player.spin, waiting(&player, 0, 9, [0; 32])));
+    known.push((pda(&[b"analytics"]), books(false)));
+    assert_eq!(mollusk().process_instruction(&ix, &named(&ix, &known)).raw_result, core(casino_core::CoreError::WrongStatus));
+    let mut unsigned = resolve_pull_back(&player, 3, vec![RED], 0);
+    unsigned.accounts[1].is_signer = false;
+    assert!(mollusk().process_instruction(&unsigned, &named(&unsigned, &known)).raw_result.is_err());
+}
+
+fn request_pull_back(player: &Player, signer: &Pubkey, keep: Vec<PlaceBet>) -> Instruction {
+    let mut data = 29u64.to_le_bytes().to_vec();
+    data.extend(borsh::to_vec(&roulette::instructions::request_pull_back::RequestPullBack { keep }).unwrap());
+    let house = pda(&[b"house"]);
+    Instruction::new_with_bytes(
+        program(),
+        &data,
+        vec![
+            AccountMeta::new_readonly(*signer, true),
+            AccountMeta::new_readonly(player.user, false),
+            AccountMeta::new(house, false),
+            AccountMeta::new_readonly(player.spin, false),
+            AccountMeta::new_readonly(table_key(0), false),
+            AccountMeta::new(fixed(casino_core::receipt::address(&roulette::ID, &core_key(signer))), false),
+            AccountMeta::new(fixed(casino_core::magicblock::EPHEMERAL_VAULT_ID), false),
+            AccountMeta::new_readonly(magic(), false),
+            AccountMeta::new_readonly(vault(), false),
+            AccountMeta::new(fixed(casino_core::vault::ledger(&core_key(&house))), false),
+            AccountMeta::new(magic_context(), false),
+        ],
+    )
+}
+
+#[test]
+#[ignore = "needs cargo build-sbf"]
+fn taking_chips_back_asks_the_vault_for_the_difference_house_to_player() {
+    let player = Player::new();
+    let run = |ix: &Instruction| {
+        let mut known = Wheel::betting(0, 9, NOW + 5, &[player.spin]).accounts().to_vec();
+        known.push((player.spin, waiting(&player, 0, 9, [0; 32])));
+        known.push((vault(), builtin(vault(), "fake_vault")));
+        mollusk().process_instruction(ix, &named(ix, &known))
+    };
+    let result = run(&request_pull_back(&player, &player.session, vec![RED]));
+    assert_eq!(result.raw_result, Ok(()));
+    let receipts = calls_to(vault());
+    assert_eq!(receipts.len(), 1);
+    assert_eq!(receipts[0][44..52], (SOL / 100).to_le_bytes(), "the 0.01 on 17");
+    assert_eq!(receipts[0][52..54], [1, 0], "house (1) to player (0)");
+    println!("request_pull_back: {} CU (the vault's own work not included)", result.compute_units_consumed);
+    assert_eq!(run(&request_pull_back(&player, &player.user, vec![])).raw_result, Ok(()), "the wallet itself may");
+    assert_eq!(run(&request_pull_back(&player, &Pubkey::new_unique(), vec![])).raw_result, core(casino_core::CoreError::Unauthorized), "nobody else");
+}

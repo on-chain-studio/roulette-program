@@ -55,6 +55,8 @@ pub mod instructions {
     pub mod callback_round;
     pub mod join_table;
     pub mod leave_table;
+    pub mod request_pull_back;
+    pub mod resolve_pull_back;
 }
 
 pub mod state;
@@ -567,5 +569,50 @@ impl Roulette {
         args: leave_table::LeaveTable,
     ) -> Result<()> {
         Ok(args.process(player.info.as_view(), seated.info.as_view())?)
+    }
+
+    /// Takes chips back off the felt while the round still takes bets: a receipt for the
+    /// difference, house → player, settled at once.
+    #[instruction(discriminator = 29)]
+    pub fn request_pull_back<'a>(
+        &self,
+        wallet: &Signer<'a>,
+        user: &Account<'a>,
+        house: &mut Account<'a>,
+        spin: &Account<'a>,
+        table: &Account<'a>,
+        receipt: &mut Account<'a>,
+        ephemeral_vault: &mut Account<'a>,
+        magic_program: &Account<'a>,
+        vault_program: &Account<'a>,
+        house_ledger: &mut Account<'a>,
+        magic_context: &mut Account<'a>,
+        args: request_pull_back::RequestPullBack,
+    ) -> Result<()> {
+        Ok(args.process(
+            wallet.info.as_view(), user.info.as_view(), house.info.as_view(), spin.info.as_view(), table.info.as_view(),
+            receipt.info.as_view(), ephemeral_vault.info.as_view(), magic_program.info.as_view(), vault_program.info.as_view(),
+            house_ledger.info.as_view(), magic_context.info.as_view(),
+        )?)
+    }
+
+    /// The vault's settle callback for chips taken back.
+    #[instruction(discriminator = 30)]
+    pub fn resolve_pull_back<'a>(
+        &self,
+        receipt: &Account<'a>,
+        vault_authority: &Account<'a>,
+        house: &mut Account<'a>,
+        spin: &mut Account<'a>,
+        table: &mut Account<'a>,
+        bettors: &mut Account<'a>,
+        analytics: &mut Account<'a>,
+        ephemeral_vault: &Account<'a>,
+        args: resolve_pull_back::ResolvePullBack,
+    ) -> Result<()> {
+        Ok(args.process(
+            receipt.info.as_view(), vault_authority.info.as_view(), house.info.as_view(), spin.info.as_view(),
+            table.info.as_view(), bettors.info.as_view(), analytics.info.as_view(), ephemeral_vault.info.as_view(),
+        )?)
     }
 }
