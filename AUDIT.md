@@ -1,14 +1,15 @@
 # Audit — roulette-program
 
 Read against `dev` from `f04c431` (the program as first deployed to devnet) through this change,
-2026-10-08, following a review of the game against slots-program's shape. Not an independent
+2026-10-08, following a review of the game against slots-program's shape; and again for shared
+tables (one wheel per table, one ball per round), 2026-10-09. Not an independent
 audit: a hunt, by the people who wrote the game, for ways money can leave the house or a player
 against the rules, and for what the deployed accounts got wrong. Nothing was found that moves
 money against the rules; what was found and fixed is below, and the rest of the hunt is recorded
 so it isn't re-run.
 
 > Covers the program's own code and the casino-core paths it calls (receipts, permissions,
-> ephemeral accounts, the VRF request) as they stand at casino-core `c71eff8`. Does not cover the
+> ephemeral accounts, the VRF request, tasks) as they stand at casino-core `e55d20d`. Does not cover the
 > vault beyond its receipt/settle contract, the VRF oracle, the ACL and delegation programs, or the
 > enclave — trusted as documented. casino-core's own hunt is slots-program's `AUDIT.md` (the
 > pinned-CPI finding there applies here unchanged: every program roulette calls is a constant).
@@ -98,6 +99,59 @@ after the counters so no reader's offsets move.
 
 ## Considered and kept
 
+### Shared tables — added, and what they may cost
+
+Every bet at a table now joins the table's round and is paid on the round's one ball (README,
+**The wheel**). What was weighed:
+
+- **Nobody bets knowing the ball.** A bet joins only while `now < deadline`; the tick asks for
+  the ball only at `now >= deadline`, and the two run in order on the rollup, so every bet in a
+  round settled before its seed was asked for. A bet from the deadline on, or while the ball is in
+  the air, is refused (`BettingClosed`), which unwinds the vault's settle: nothing is charged.
+  (The seed is the VRF's and unpredictable anyway; the window rule is what makes it one ball for
+  everyone rather than a ball some bets could follow.)
+- **One ball per round.** The callback lands only on a table Spinning in the round it names
+  (`round` rides the request), so a second answer — the first request's, after the tick asked
+  again — finds the round landed and is refused whole; a spin lands only if it is a spin of this
+  program, at this table, Bought, in this round (`Spin::round`). The list names each spin once.
+- **One spin cannot keep the ball off the others.** Anything in the callback's list that is not a
+  spin waiting in this round — closed by the admin since it was listed, bought again into a later
+  round, or not a spin at all — is passed over, and the round lands for the rest
+  (`a_spin_that_left_the_round_is_passed_over`). A pricing overflow, which the table's limits make
+  unreachable, leaves that one spin Bought for the admin. What cannot be caught is a failing CPI: a
+  watched spin's publish schedule failing (the house unable to pay on the rollup) fails the round's
+  callback, and the tick asks again every ten seconds until the house is funded — as the single
+  spin's publish could before.
+- **Who makes the house pay.** The first bet of a round schedules one task (90 one-second fires
+  at most, cancelled by its own next fire once the ball lands) and the round costs one VRF
+  request, re-asked only after `SPIN_TIMEOUT_SECS` of silence; each round is opened by a settled
+  stake. `Tick` is permissionless but gated by the phase and the clock: it can ask the VRF only at
+  a deadline the program set, so cranking it costs the house nothing a round would not. The
+  table's first bet makes the table, its list and the list's permission (once per table, kept).
+- **The task's accounts are the program's, not the bettor's.** The round's task is scheduled from
+  the first bet's settle, so every key it names is fixed — the table and list (PDAs checked), the
+  house and the identity (constants, unit-tested against their derivations), the oracle queue
+  (`ORACLE_QUEUE`, a constant), the slot hashes, system and VRF programs — and the tick checks the
+  house and identity again. A hand-cranked tick may name another oracle queue; the VRF program
+  judges it.
+- **A table filled to keep others out.** Twelve players fill a round (`TableFull`): the cap keeps
+  the oracle's callback transaction to sixteen accounts, as many as a one-player blackjack deal.
+  Holding every place costs twelve real stakes a round at the table's edge, and the refused player
+  bets on the next round; kept.
+- **Privacy.** The table names no one. The round's spins (addresses derived from wallets) are in
+  the private list, as blackjack keeps its players in its private deck; they are also in the
+  round's VRF request and callback transaction, as blackjack's seats are, and as every spin is in
+  its own reveal's.
+- **The spin's layout.** `round` takes four of the six padding bytes after `count`, which every
+  spin wrote as zero: no spin changes size, a spin from before reads round 0, and those still draw
+  their own ball (`RequestReveal`), which refuses any spin with a round (`TableSpin`) — so a table
+  spin can never be landed twice, once by its table and once alone. A `u32` round, each at
+  least fifteen seconds long, outlasts the program; past it a bet is refused, not wrapped.
+- **Not run against the real programs.** The round's task, its cancel, the bettors' permission
+  and the tick's VRF request inside a task were run against the stand-ins only. Whether the TEE
+  admits a task's transaction touching the private list (the deck in blackjack is the precedent)
+  needs a devnet round.
+
 ### The floor's trailer and publish — added, and what it may cost
 
 The spin now ends in casino-core's `observe::Observable` trailer (layout 2, 344 bytes; 824 in
@@ -169,13 +223,19 @@ the player is paid exactly what the layout won, once.
 | Claim | Where |
 |---|---|
 | A layout is on a spin if and only if its stake settled. | `request_bet.rs`, `resolve_bet.rs` (written only in the settle callback) |
+| A bet joins a round only before its deadline, and the ball is asked for only from the deadline on. | `resolve_bet.rs` (`join`), `tick.rs`; `bets_join_the_open_round_and_are_refused_once_it_shuts` |
+| Every spin in a round is paid on the round's one ball. | `callback_round.rs`; `two_players_at_one_table_are_paid_on_one_ball` |
+| A round lands once, and only with the answer to its own request. | `callback_round.rs` (phase, `round`); `a_round_lands_only_for_its_own_answer` |
+| A spin lands only in the round it joined, at its table, while it waits. | `callback_round.rs` (`Spin::round`, `table_id`, `Bought`); `a_spin_that_left_the_round_is_passed_over` |
+| A spin at a table never draws a ball of its own. | `request_reveal.rs` (`TableSpin`); `a_spin_at_a_table_draws_no_ball_of_its_own` |
+| The table is public and names no player; the round's spins are private. | `state/table.rs`, `resolve_bet.rs` (`bettors_members`) |
 | Both sides of a bet accept exactly the same layouts, priced the same. | `utils/layout.rs` (`check`), used by both |
 | One spin can never cost the house more than its table's `max_payout`. | `layout.rs` + `roulette_engine::worst_case` |
 | The edge is the zero, 1/37 on every bet, no more. | `engine` — `every_bet_returns_thirty_six_units_across_the_wheel` |
 | A live spin is never overwritten; the next bet needs it collected. | `resolve_bet.rs` (`AlreadyInitialized`); `tests/callbacks.rs` |
 | A spin pays once. | `resolve_collect.rs` (`Rolled` → `Collected`, else `WrongStatus`); `a_spin_pays_once` |
 | The terms a bet was bought under are the ones it is paid under. | `resolve_bet.rs` stamps them, `request_collect.rs` reads them off the spin |
-| A late VRF answer for an earlier bet cannot land. | `request_reveal.rs` (generation in the args), `callback_reveal.rs` |
+| A late VRF answer for an earlier bet cannot land. | `request_reveal.rs` (generation in the args), `callback_reveal.rs`; for a round, `tick.rs` (round in the args) |
 | Only the program's scoped VRF identity lands the ball, and only on the spin of the user it names. | `callback_reveal.rs` |
 | The settle callbacks answer only to the vault's authority. | `receipt::require_callback`, in both callbacks |
 | A spin is readable on the TEE only by its player, the vault and the floor. | `resolve_bet.rs` (`spin_members`), `upgrade_permissions.rs` |

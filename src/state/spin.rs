@@ -73,8 +73,8 @@ pub struct Spin {
     pub _pad:          [u8; 2],
     /// The table's round this layout joined, whose ball it is paid on; 0 for a spin bought
     /// before tables had rounds, which draws its own ball (`RequestReveal`). Bytes every spin
-    /// wrote as zero before, so an older spin reads as one of those. A round a second at the
-    /// least: four billion of them outlast the program.
+    /// wrote as zero before, so an older spin reads as one of those. A round lasts fifteen
+    /// seconds at the least: four billion of them outlast the program.
     pub round:         u32,
     /// The randomness the ball landed by, kept so anyone can re-derive the pocket.
     pub seed:          [u8; 32],
