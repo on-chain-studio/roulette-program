@@ -60,6 +60,7 @@ pub mod instructions {
     pub mod pay_spin;
     pub mod seat_player;
     pub mod unseat_player;
+    pub mod refresh_player;
 }
 
 pub mod state;
@@ -673,6 +674,18 @@ impl Roulette {
         floor_house: &Signer<'a>,
         seated: &mut Account<'a>,
         args: unseat_player::UnseatPlayer,
+    ) -> Result<()> {
+        Ok(args.process(floor_house.info.as_view(), seated.info.as_view())?)
+    }
+
+    /// The casino floor keeps a seated player's wallet from going idle, each window they bet in,
+    /// signing with its house. Not seated is nothing to do; it seats nobody.
+    #[instruction(discriminator = 34)]
+    pub fn refresh_player<'a>(
+        &self,
+        floor_house: &Signer<'a>,
+        seated: &mut Account<'a>,
+        args: refresh_player::RefreshPlayer,
     ) -> Result<()> {
         Ok(args.process(floor_house.info.as_view(), seated.info.as_view())?)
     }

@@ -216,7 +216,8 @@ impl Bettors {
 
 /// `["seated", id]` — who is at the table, private like the bettors' list since each key is a
 /// player's. The wheel rolls while anyone is listed: `JoinTable` or the floor's `SeatPlayer` lists a
-/// player, or refreshes them, and so does their bet; `LeaveTable` or the floor's `UnseatPlayer`
+/// player, or refreshes them, and so do the floor's `RefreshPlayer` and a bet whose settle names
+/// the list; `LeaveTable` or the floor's `UnseatPlayer`
 /// takes them off, and a player who has done none of these for [`SEATED_IDLE_SECS`] is no longer
 /// counted. Made by the table's first `JoinTable` or `SeatPlayer`, and kept.
 #[repr(C)]

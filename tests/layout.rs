@@ -219,6 +219,7 @@ fn the_wire_discriminators_never_move() {
     // The casino floor seats and unseats players by these.
     assert_eq!(ix::SEAT_PLAYER, 32);
     assert_eq!(ix::UNSEAT_PLAYER, 33);
+    assert_eq!(ix::REFRESH_PLAYER, 34);
 }
 
 #[test]
@@ -292,7 +293,7 @@ mod wire {
 
     #[test]
     fn the_reserved_and_unused_numbers_reach_nothing() {
-        for unused in [0, 15, 34, 255] {
+        for unused in [0, 15, 35, 255] {
             assert!(Roulette::instruction(&input(unused, &[])).is_err(), "{unused} was answered");
         }
         assert!(Roulette::instruction(&[17, 0, 0, 0]).is_err(), "a short tag was answered");

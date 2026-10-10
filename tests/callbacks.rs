@@ -2686,3 +2686,44 @@ fn a_bet_keeps_its_player_s_wallet_seated() {
     let result = bet(&[(seated_key(1), seated(1, &[(player.user, NOW - 100)])[0].1.clone(), true)]);
     assert_eq!(result.raw_result, core(casino_core::CoreError::InvalidPDA));
 }
+
+fn refresh_player(signer: &Pubkey, player: &Pubkey, id: u64) -> Instruction {
+    let mut ix = unseat_player(signer, player, id);
+    ix.data[..8].copy_from_slice(&34u64.to_le_bytes());
+    ix
+}
+
+#[test]
+#[ignore = "needs cargo build-sbf"]
+fn the_floor_keeps_a_seated_wallet_from_going_idle_and_seats_nobody() {
+    let (ada, bo) = (Pubkey::new_unique(), Pubkey::new_unique());
+    let refresh = |signer: &Pubkey, player: &Pubkey, list: &[(Pubkey, Account)]| {
+        let ix = refresh_player(signer, player, 0);
+        mollusk().process_instruction(&ix, &named(&ix, list))
+    };
+    let result = refresh(&floor_house(), &ada, &seated(0, &[(bo, NOW - 30), (ada, NOW - 200)]));
+    assert_eq!(result.raw_result, Ok(()));
+    let s = seated_after(0, &result.resulting_accounts);
+    assert_eq!((s.count, s.seen[0], s.players[1], s.seen[1]), (2, NOW - 30, ada.to_bytes(), NOW), "only the wallet named");
+    println!("refresh_player: {} CU", result.compute_units_consumed);
+
+    // Not seated, gone idle, or a table nobody sat at: nothing, and nobody seated.
+    let result = refresh(&floor_house(), &ada, &seated(0, &[(bo, NOW - 30)]));
+    assert_eq!(result.raw_result, Ok(()));
+    let s = seated_after(0, &result.resulting_accounts);
+    assert_eq!((s.count, s.players[0], s.seen[0]), (1, bo.to_bytes(), NOW - 30));
+    let result = refresh(&floor_house(), &ada, &seated(0, &[(ada, NOW - roulette::constants::SEATED_IDLE_SECS)]));
+    assert_eq!(result.raw_result, Ok(()));
+    assert_eq!(seated_after(0, &result.resulting_accounts).count, 0, "idle is gone, not brought back");
+    let ix = refresh_player(&floor_house(), &ada, 1);
+    assert_eq!(mollusk().process_instruction(&ix, &named(&ix, &[(seated_key(1), Player::no_spin())])).raw_result, Ok(()));
+
+    // Only the floor's house, signing, and only the table's own list.
+    assert_eq!(refresh(&ada, &ada, &seated(0, &[(ada, NOW - 30)])).raw_result, core(casino_core::CoreError::Unauthorized));
+    let mut unsigned = refresh_player(&floor_house(), &ada, 0);
+    unsigned.accounts[0].is_signer = false;
+    assert_eq!(mollusk().process_instruction(&unsigned, &named(&unsigned, &seated(0, &[(ada, NOW)]))).raw_result, Err(InstructionError::MissingRequiredSignature));
+    let mut ix = refresh_player(&floor_house(), &ada, 0);
+    ix.accounts[1].pubkey = seated_key(1);
+    assert_eq!(mollusk().process_instruction(&ix, &named(&ix, &seated(1, &[(ada, NOW)]))).raw_result, core(casino_core::CoreError::InvalidPDA));
+}
