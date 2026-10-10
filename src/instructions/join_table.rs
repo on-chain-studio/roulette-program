@@ -42,36 +42,61 @@ impl JoinTable {
         permission_program: &AccountInfo,
         magic_context: &AccountInfo,
     ) -> ProgramResult {
-        let program_id = &crate::ID;
         if !player.is_signer() {
             return Err(ProgramError::MissingRequiredSignature);
         }
-        if *ephemeral_vault.address() != EPHEMERAL_VAULT_ID {
-            return Err(CoreError::InvalidPDA.into());
-        }
-        pda::validate(program_id, config_account, &[b"config"])?;
-        // Only a table on the shelf.
-        Config::item(config_account, self.table_id)?;
-        let house_bump = pda::validate(program_id, house, &[b"house"])?;
-        let house_seeds: &[&[u8]] = &[b"house", &[house_bump]];
-
-        round::make_wheel(
-            program_id, self.table_id, table_account, bettors_account, bettors_permission,
-            Some((seated_account, seated_permission)), house, house_seeds, ephemeral_vault, magic_program,
-            permission_program,
-        )?;
-
-        let now = unix_timestamp()?;
-        Seated::load_mut(seated_account)?.sit(&player.address().to_bytes(), now)?;
-
-        let t = Table::load_mut(table_account)?;
-        if t.stopped(now) {
-            let round = t.open(Bettors::load_mut(bettors_account)?, now)?;
-            round::schedule_tick(
-                house, house_seeds, magic_context, magic_program, table_account.address(), bettors_account.address(),
-                seated_account.address(), round,
-            )?;
-        }
-        Ok(())
+        seat(
+            self.table_id, &player.address().to_bytes(), config_account, house, table_account, bettors_account,
+            bettors_permission, seated_account, seated_permission, ephemeral_vault, magic_program, permission_program,
+            magic_context,
+        )
     }
+}
+
+/// Seats `player` at table `table_id`, or refreshes them, and starts the wheel if it stands still:
+/// what `JoinTable` does for whoever signs it, and `SeatPlayer` for the wallet the floor names.
+#[allow(clippy::too_many_arguments)]
+pub fn seat(
+    table_id: u64,
+    player: &[u8; 32],
+    config_account: &AccountInfo,
+    house: &AccountInfo,
+    table_account: &AccountInfo,
+    bettors_account: &AccountInfo,
+    bettors_permission: &AccountInfo,
+    seated_account: &AccountInfo,
+    seated_permission: &AccountInfo,
+    ephemeral_vault: &AccountInfo,
+    magic_program: &AccountInfo,
+    permission_program: &AccountInfo,
+    magic_context: &AccountInfo,
+) -> ProgramResult {
+    let program_id = &crate::ID;
+    if *ephemeral_vault.address() != EPHEMERAL_VAULT_ID {
+        return Err(CoreError::InvalidPDA.into());
+    }
+    pda::validate(program_id, config_account, &[b"config"])?;
+    // Only a table on the shelf.
+    Config::item(config_account, table_id)?;
+    let house_bump = pda::validate(program_id, house, &[b"house"])?;
+    let house_seeds: &[&[u8]] = &[b"house", &[house_bump]];
+
+    round::make_wheel(
+        program_id, table_id, table_account, bettors_account, bettors_permission,
+        Some((seated_account, seated_permission)), house, house_seeds, ephemeral_vault, magic_program,
+        permission_program,
+    )?;
+
+    let now = unix_timestamp()?;
+    Seated::load_mut(seated_account)?.sit(player, now)?;
+
+    let t = Table::load_mut(table_account)?;
+    if t.stopped(now) {
+        let round = t.open(Bettors::load_mut(bettors_account)?, now)?;
+        round::schedule_tick(
+            house, house_seeds, magic_context, magic_program, table_account.address(), bettors_account.address(),
+            seated_account.address(), round,
+        )?;
+    }
+    Ok(())
 }

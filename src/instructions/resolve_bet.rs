@@ -12,7 +12,7 @@ use crate::error::GameError;
 use crate::instructions::request_bet::PlaceBet;
 use crate::state::analytics::Analytics;
 use crate::state::spin::{self, Bet, Spin, SpinStatus, NO_NUMBER};
-use crate::state::table::{Bettors, Phase, Table, MAX_BETTORS};
+use crate::state::table::{Bettors, Phase, Seated, Table, MAX_BETTORS};
 use crate::state::Config;
 use crate::utils::{layout, round};
 
@@ -27,9 +27,14 @@ use crate::utils::{layout, round};
 /// A player seated at a casino floor station names it as one more account after these (the vault
 /// forwards a settle's trailing accounts); it becomes the spin's observer for this bet alone, so
 /// the ball's callback can tell the floor where it landed. A bet without one clears it.
+///
+/// A player seated at the table names its seated list after the station, if any, writable: the
+/// bet refreshes their seat, by their wallet — whoever signed for them — so a player who keeps
+/// betting stays seated. A player who is not seated is not seated by betting, and a bet without
+/// the list refreshes nobody.
 /// Accounts: [receipt, vault_authority (signer), config, house, spin, ephemeral_vault,
 ///            magic_program, analytics, spin_permission, permission_program, table, bettors,
-///            bettors_permission, magic_context, station?]
+///            bettors_permission, magic_context, station?, seated? (w)]
 #[derive(BorshDeserialize, BorshSerialize)]
 pub struct ResolveBet {
     pub human:     Pubkey,
@@ -195,6 +200,17 @@ impl ResolveBet {
         }
         if let Some(intake) = Analytics::intake_mut(analytics_account)? {
             casino_core::analytics::record_payout(&mut intake.stakes, &terms.mint, stake);
+        }
+
+        // The station is the floor's; the one trailing account this program owns is a seated list.
+        // Only `make_wheel` makes an account with its discriminator, at `["seated", id]` with `id`
+        // written in, so the id is all that tells one table's list from another's — no PDA search.
+        if let Some(list) = rest.iter().find(|account| account.owned_by(program_id)) {
+            let s = Seated::load_mut(list)?;
+            if s.id != self.table_id {
+                return Err(CoreError::InvalidPDA.into());
+            }
+            s.refresh(&self.human.to_bytes(), unix_timestamp()?);
         }
 
         Ok(())

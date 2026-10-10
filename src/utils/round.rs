@@ -9,7 +9,7 @@ use casino_core::magicblock::{MAGIC_CONTEXT_ID, MAGIC_PROGRAM_ID};
 use casino_core::magicblock::create_ephemeral_account;
 use casino_core::{observe, pda, permission, task, vrf, CoreError};
 
-use crate::constants::{HOUSE, IDENTITY, ORACLE_QUEUE, PAY_ATTEMPTS, PAY_MS, SLOT_HASHES, TICK_ITERATIONS, TICK_MS};
+use crate::constants::{HOUSE, IDENTITY, ORACLE_QUEUE, PAY_ATTEMPTS, PAY_MS, PRIVATE_CASINO, SLOT_HASHES, TICK_ITERATIONS, TICK_MS};
 use crate::state::table::{Bettors, Seated, Table};
 use crate::RouletteInstruction as ix;
 
@@ -120,14 +120,21 @@ pub fn make_wheel(
         create_ephemeral_account(house, seated, ephemeral_vault, magic_program, Seated::SIZE as u32, &[house_seeds, seated_seeds])?;
         seated.try_borrow_mut_data()?[..Seated::SIZE].copy_from_slice(bytemuck::bytes_of(&Seated::new(table_id)));
     }
-    if seated_permission.data_len() == 0 {
-        // Nobody but the program: only its own instructions touch the list.
-        permission::create_ephemeral(
-            permission_program, seated, seated_seeds, seated_permission,
-            house, house_seeds, ephemeral_vault, magic_program, Vec::new(), casino_core::magicblock::MEMBER_READ,
-        )?;
-    }
-    Ok(())
+    // Made with its members, or brought up to them: a list made before the floor seated players
+    // names the program alone, and the next player to sit down adds the rest.
+    permission::upgrade_ephemeral(
+        program_id, permission_program, seated, seated_seeds, seated_permission,
+        house, house_seeds, ephemeral_vault, magic_program, seated_members(), casino_core::magicblock::MEMBER_READ,
+    )
+}
+
+/// Who the seated list's permission names besides the program. The rollup takes a transaction
+/// over a private account only from a top-level program its permission names, and two others
+/// write the list: the vault, over whose settle a bet refreshes its player, and the casino floor,
+/// whose `SeatPlayer` and `UnseatPlayer` seat and unseat them — the bettors' list names the same.
+/// No player is named: who sits where stays hidden from everyone at the wheel.
+pub fn seated_members() -> Vec<Pubkey> {
+    permission::ephemeral_members(&[PRIVATE_CASINO])
 }
 
 /// The task that pays `spin` once its ball has rolled: one per spin and round.

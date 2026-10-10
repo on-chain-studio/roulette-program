@@ -58,6 +58,8 @@ pub mod instructions {
     pub mod request_pull_back;
     pub mod resolve_pull_back;
     pub mod pay_spin;
+    pub mod seat_player;
+    pub mod unseat_player;
 }
 
 pub mod state;
@@ -329,9 +331,10 @@ impl Roulette {
         )?)
     }
 
-    /// The vault's settle callback for a stake: the layout joins the table's round. A seated
-    /// player's settle names the casino floor station after the named accounts; `rest` is that,
-    /// or nothing.
+    /// The vault's settle callback for a stake: the layout joins the table's round. A player at a
+    /// casino floor station names the station after the named accounts, and a player seated at the
+    /// table names its seated list after that, which the bet refreshes them on; `rest` is those, or
+    /// either, or nothing.
     #[instruction(discriminator = 17)]
     pub fn resolve_bet<'a>(
         &self,
@@ -633,5 +636,44 @@ impl Roulette {
             house.info.as_view(), house_ledger.info.as_view(), spin.info.as_view(), player_ledger.info.as_view(),
             table.info.as_view(), vault_program.info.as_view(), analytics.info.as_view(),
         )?)
+    }
+
+    /// The casino floor seats a player's wallet at a table, signing with its house: `join_table`
+    /// for the wallet it names. The first to sit at a still wheel starts it.
+    #[instruction(discriminator = 32)]
+    pub fn seat_player<'a>(
+        &self,
+        floor_house: &Signer<'a>,
+        config: &Account<'a>,
+        house: &mut Account<'a>,
+        table: &mut Account<'a>,
+        bettors: &mut Account<'a>,
+        bettors_permission: &mut Account<'a>,
+        seated: &mut Account<'a>,
+        seated_permission: &mut Account<'a>,
+        ephemeral_vault: &mut Account<'a>,
+        magic_program: &Account<'a>,
+        permission_program: &Account<'a>,
+        magic_context: &mut Account<'a>,
+        args: seat_player::SeatPlayer,
+    ) -> Result<()> {
+        Ok(args.process(
+            floor_house.info.as_view(), config.info.as_view(), house.info.as_view(), table.info.as_view(), bettors.info.as_view(),
+            bettors_permission.info.as_view(), seated.info.as_view(), seated_permission.info.as_view(),
+            ephemeral_vault.info.as_view(), magic_program.info.as_view(), permission_program.info.as_view(),
+            magic_context.info.as_view(),
+        )?)
+    }
+
+    /// The casino floor takes a player's wallet off a table, when they leave the station or are
+    /// booted from it, signing with its house. Not seated is nothing to do.
+    #[instruction(discriminator = 33)]
+    pub fn unseat_player<'a>(
+        &self,
+        floor_house: &Signer<'a>,
+        seated: &mut Account<'a>,
+        args: unseat_player::UnseatPlayer,
+    ) -> Result<()> {
+        Ok(args.process(floor_house.info.as_view(), seated.info.as_view())?)
     }
 }

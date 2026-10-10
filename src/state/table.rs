@@ -215,9 +215,10 @@ impl Bettors {
 }
 
 /// `["seated", id]` — who is at the table, private like the bettors' list since each key is a
-/// player's. The wheel rolls while anyone is listed: `JoinTable` lists a player, or refreshes them,
-/// `LeaveTable` takes them off, and a player who has done neither for [`SEATED_IDLE_SECS`] is no
-/// longer counted. Made by the table's first `JoinTable`, and kept.
+/// player's. The wheel rolls while anyone is listed: `JoinTable` or the floor's `SeatPlayer` lists a
+/// player, or refreshes them, and so does their bet; `LeaveTable` or the floor's `UnseatPlayer`
+/// takes them off, and a player who has done none of these for [`SEATED_IDLE_SECS`] is no longer
+/// counted. Made by the table's first `JoinTable` or `SeatPlayer`, and kept.
 #[repr(C)]
 #[derive(Pod, Zeroable, Clone, Copy, PartialEq, Debug)]
 pub struct Seated {
@@ -225,7 +226,8 @@ pub struct Seated {
     pub version:       u64,
     pub id:            u64,
     pub count:         u64,
-    /// The keys that joined: the session key or the wallet that signed `JoinTable`.
+    /// The keys that joined: the wallet the floor seated, or the session key or wallet that signed
+    /// `JoinTable`.
     pub players:       [[u8; 32]; MAX_SEATED],
     /// Unix seconds each last joined or refreshed.
     pub seen:          [i64; MAX_SEATED],
@@ -295,6 +297,15 @@ impl Seated {
         self.seen[len] = now;
         self.count += 1;
         Ok(())
+    }
+
+    /// Refreshes `player` if they are seated and have not gone idle. Seats nobody.
+    pub fn refresh(&mut self, player: &[u8; 32], now: i64) {
+        self.prune(now);
+        let len = self.len();
+        if let Some(i) = self.players[..len].iter().position(|p| p == player) {
+            self.seen[i] = now;
+        }
     }
 
     /// Takes `player` off the table, if they are on it.

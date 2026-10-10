@@ -2064,7 +2064,14 @@ fn seated(id: u64, players: &[(Pubkey, i64)]) -> [(Pubkey, Account); 2] {
         s.seen[i] = *seen;
     }
     s.count = players.len() as u64;
-    [(seated_key(id), owned(bytemuck::bytes_of(&s).to_vec())), (seated_permission(id), permission(&seated_key(id), &[(0, program())]))]
+    [(seated_key(id), owned(bytemuck::bytes_of(&s).to_vec())), (seated_permission(id), permission(&seated_key(id), &seated_members()))]
+}
+
+/// What the seated list's permission names: the program, then the vault and the floor, which are
+/// top-level over a bet's settle and over `SeatPlayer` and `UnseatPlayer`.
+fn seated_members() -> Vec<(u8, Pubkey)> {
+    let read = casino_core::magicblock::MEMBER_READ;
+    vec![(0, program()), (read, vault()), (read, fixed(PRIVATE_CASINO))]
 }
 
 fn seated_after(id: u64, accounts: &[(Pubkey, Account)]) -> Seated {
@@ -2089,7 +2096,7 @@ fn the_first_player_to_sit_at_a_new_table_makes_it_and_starts_the_wheel() {
     let sizes: Vec<u32> = magic_calls(12).iter().map(|c| u32::from_le_bytes(c[4..8].try_into().unwrap())).collect();
     assert_eq!(sizes, vec![Table::SIZE as u32, Bettors::SIZE as u32, Seated::SIZE as u32], "the table, its bettors, who is seated");
     let (_, list_permission) = result.resulting_accounts.iter().find(|(k, _)| *k == seated_permission(1)).unwrap();
-    assert_eq!(members_of(&list_permission.data), vec![(0, program())], "who sits where is the program's alone");
+    assert_eq!(members_of(&list_permission.data), seated_members(), "no player: who sits where is hidden from the wheel");
     let w = Wheel::after(1, &result.resulting_accounts);
     assert_eq!((w.table.round, w.table.phase(), w.table.deadline), (1, Phase::Betting, NOW + roulette::constants::BETTING_SECS));
     let s = seated_after(1, &result.resulting_accounts);
@@ -2487,4 +2494,195 @@ fn the_house_pays_only_the_spin_s_own_player() {
     known.push((vault(), builtin(vault(), "fake_vault")));
     assert_eq!(mollusk().process_instruction(&ix, &named(&ix, &known)).raw_result, core(casino_core::CoreError::InvalidPDA));
     assert!(calls_to(vault()).is_empty());
+}
+
+// ── the floor seats players ────────────────────────────────────────────────────────────────
+
+fn floor_house() -> Pubkey {
+    fixed(casino_core::ids::FLOOR_HOUSE)
+}
+
+/// `SeatPlayer` for `player`'s wallet, signed by `signer` (the floor's house, when the floor sends it).
+fn seat_player(signer: &Pubkey, player: &Pubkey, id: u64) -> Instruction {
+    let mut ix = join_table(signer, id);
+    let mut data = 32u64.to_le_bytes().to_vec();
+    data.extend_from_slice(&id.to_le_bytes());
+    data.extend_from_slice(player.as_ref());
+    ix.data = data;
+    ix
+}
+
+fn unseat_player(signer: &Pubkey, player: &Pubkey, id: u64) -> Instruction {
+    let mut data = 33u64.to_le_bytes().to_vec();
+    data.extend_from_slice(&id.to_le_bytes());
+    data.extend_from_slice(player.as_ref());
+    Instruction::new_with_bytes(program(), &data, vec![AccountMeta::new_readonly(*signer, true), AccountMeta::new(seated_key(id), false)])
+}
+
+#[test]
+#[ignore = "needs cargo build-sbf"]
+fn the_floor_seats_a_wallet_and_a_still_wheel_starts_at_once() {
+    let ada = Pubkey::new_unique();
+    let result = sit(&seat_player(&floor_house(), &ada, 1), &Wheel::none(1), &[(seated_key(1), Player::no_spin()), (seated_permission(1), no_permission())]);
+    assert_eq!(result.raw_result, Ok(()));
+    let s = seated_after(1, &result.resulting_accounts);
+    assert_eq!((s.count, s.players[0], s.seen[0]), (1, ada.to_bytes(), NOW), "the wallet named, not the floor that signed");
+    let w = Wheel::after(1, &result.resulting_accounts);
+    assert_eq!((w.table.round, w.table.phase(), w.table.deadline), (1, Phase::Betting, NOW + roulette::constants::BETTING_SECS));
+    let schedules = magic_calls(6);
+    assert_eq!(schedules.len(), 1, "the round's task");
+    assert_eq!(scheduled(&schedules[0]).id, roulette::utils::round::tick_id(&core_key(&table_key(1)), 1));
+    let (_, list_permission) = result.resulting_accounts.iter().find(|(k, _)| *k == seated_permission(1)).unwrap();
+    assert_eq!(members_of(&list_permission.data), seated_members());
+    println!("seat_player, a new table: {} CU", result.compute_units_consumed);
+
+    // A wheel stopped with its last ball on show starts again with a round open now.
+    let mut stopped = Wheel::landed(0, 9);
+    stopped.table.deadline = 0;
+    let result = sit(&seat_player(&floor_house(), &ada, 0), &stopped.accounts(), &seated(0, &[]));
+    assert_eq!(result.raw_result, Ok(()));
+    let w = Wheel::after(0, &result.resulting_accounts);
+    assert_eq!((w.table.round, w.table.phase(), w.table.deadline), (10, Phase::Betting, NOW + roulette::constants::BETTING_SECS));
+    assert_eq!(magic_calls(6).len(), 1);
+}
+
+#[test]
+#[ignore = "needs cargo build-sbf"]
+fn seating_someone_seated_refreshes_them_and_starts_nothing() {
+    let (ada, bo) = (Pubkey::new_unique(), Pubkey::new_unique());
+    let result = sit(&seat_player(&floor_house(), &ada, 0), &Wheel::open(0).accounts(), &seated(0, &[(bo, NOW - 30), (ada, NOW - 20)]));
+    assert_eq!(result.raw_result, Ok(()));
+    let s = seated_after(0, &result.resulting_accounts);
+    assert_eq!((s.count, s.players[1], s.seen[1], s.seen[0]), (2, ada.to_bytes(), NOW, NOW - 30));
+    assert!(magic_calls(6).is_empty(), "the wheel is already rolling");
+    assert!(calls_to(acl()).is_empty(), "a permission naming its members is left as it is");
+    assert_eq!(Wheel::after(0, &result.resulting_accounts).table, Wheel::open(0).table);
+    println!("seat_player, a rolling wheel: {} CU", result.compute_units_consumed);
+}
+
+#[test]
+#[ignore = "needs cargo build-sbf"]
+fn a_list_made_before_the_floor_seated_players_is_brought_up_to_its_members() {
+    // Made naming the program alone, the rollup would refuse the floor's and the vault's
+    // transactions over it; the next player to sit down adds them, keeping the program first.
+    let ada = Pubkey::new_unique();
+    let [list, _] = seated(0, &[]);
+    let old = [list, (seated_permission(0), permission(&seated_key(0), &[(0, program())]))];
+    let result = sit(&join_table(&ada, 0), &Wheel::open(0).accounts(), &old);
+    assert_eq!(result.raw_result, Ok(()));
+    let (_, list_permission) = result.resulting_accounts.iter().find(|(k, _)| *k == seated_permission(0)).unwrap();
+    assert_eq!(members_of(&list_permission.data), seated_members());
+    assert_eq!(calls_to(acl()).len(), 1, "one update");
+}
+
+#[test]
+#[ignore = "needs cargo build-sbf"]
+fn only_the_floor_s_house_seats_a_player() {
+    let ada = Pubkey::new_unique();
+    let stranger = Pubkey::new_unique();
+    let result = sit(&seat_player(&stranger, &ada, 0), &Wheel::open(0).accounts(), &seated(0, &[]));
+    assert_eq!(result.raw_result, core(casino_core::CoreError::Unauthorized), "another signer");
+    let result = sit(&seat_player(&ada, &ada, 0), &Wheel::open(0).accounts(), &seated(0, &[]));
+    assert_eq!(result.raw_result, core(casino_core::CoreError::Unauthorized), "the player themself");
+    let mut unsigned = seat_player(&floor_house(), &ada, 0);
+    unsigned.accounts[0].is_signer = false;
+    assert_eq!(sit(&unsigned, &Wheel::open(0).accounts(), &seated(0, &[])).raw_result, Err(InstructionError::MissingRequiredSignature));
+    assert_eq!(
+        sit(&seat_player(&floor_house(), &ada, 99), &Wheel::none(99), &[]).raw_result,
+        custom(roulette::error::GameError::InvalidTable as u32),
+        "not a table on the shelf"
+    );
+}
+
+#[test]
+#[ignore = "needs cargo build-sbf"]
+fn the_floor_cannot_seat_a_ninth_player_until_a_seat_goes_idle() {
+    let players: Vec<(Pubkey, i64)> = (0..MAX_SEATED).map(|_| (Pubkey::new_unique(), NOW - 10)).collect();
+    let late = Pubkey::new_unique();
+    let result = sit(&seat_player(&floor_house(), &late, 0), &Wheel::open(0).accounts(), &seated(0, &players));
+    assert_eq!(result.raw_result, custom(roulette::error::GameError::TableFull as u32));
+    let mut idle = players.clone();
+    idle[5].1 = NOW - roulette::constants::SEATED_IDLE_SECS;
+    let result = sit(&seat_player(&floor_house(), &late, 0), &Wheel::open(0).accounts(), &seated(0, &idle));
+    assert_eq!(result.raw_result, Ok(()));
+    assert!(seated_after(0, &result.resulting_accounts).players.contains(&late.to_bytes()));
+}
+
+#[test]
+#[ignore = "needs cargo build-sbf"]
+fn the_floor_unseats_the_wallet_it_names_and_nobody_else() {
+    let (ada, bo) = (Pubkey::new_unique(), Pubkey::new_unique());
+    let unseat = |signer: &Pubkey, player: &Pubkey, list: &[(Pubkey, Account)]| {
+        let ix = unseat_player(signer, player, 0);
+        mollusk().process_instruction(&ix, &named(&ix, list))
+    };
+    let result = unseat(&floor_house(), &ada, &seated(0, &[(ada, NOW), (bo, NOW)]));
+    assert_eq!(result.raw_result, Ok(()));
+    let s = seated_after(0, &result.resulting_accounts);
+    assert_eq!((s.count, s.players[0], s.players[1]), (1, bo.to_bytes(), [0; 32]));
+    println!("unseat_player: {} CU", result.compute_units_consumed);
+
+    // Not seated — already cleared out as idle, or never seated — is nothing to do.
+    let result = unseat(&floor_house(), &ada, &seated(0, &[(bo, NOW)]));
+    assert_eq!(result.raw_result, Ok(()));
+    assert_eq!(seated_after(0, &result.resulting_accounts).count, 1);
+    let ix = unseat_player(&floor_house(), &ada, 1);
+    assert_eq!(mollusk().process_instruction(&ix, &named(&ix, &[(seated_key(1), Player::no_spin())])).raw_result, Ok(()), "a table nobody sat at");
+
+    // Only the floor's house, signing.
+    assert_eq!(unseat(&ada, &ada, &seated(0, &[(ada, NOW)])).raw_result, core(casino_core::CoreError::Unauthorized));
+    let mut unsigned = unseat_player(&floor_house(), &ada, 0);
+    unsigned.accounts[0].is_signer = false;
+    assert_eq!(mollusk().process_instruction(&unsigned, &named(&unsigned, &seated(0, &[(ada, NOW)]))).raw_result, Err(InstructionError::MissingRequiredSignature));
+    // Another table's list.
+    let mut ix = unseat_player(&floor_house(), &ada, 0);
+    ix.accounts[1].pubkey = seated_key(1);
+    assert_eq!(mollusk().process_instruction(&ix, &named(&ix, &seated(1, &[(ada, NOW)]))).raw_result, core(casino_core::CoreError::InvalidPDA));
+}
+
+#[test]
+#[ignore = "needs cargo build-sbf"]
+fn a_bet_keeps_its_player_s_wallet_seated() {
+    let player = Player::fixed();
+    let other = Pubkey::new_unique();
+    let bet = |extra: &[(Pubkey, Account, bool)]| {
+        let ix = resolve_bet(&player, 0, layout(), true);
+        let ix = naming(ix, &extra.iter().map(|(k, _, w)| (*k, *w)).collect::<Vec<_>>());
+        let mut accounts = bet_accounts(&ix, player.spin_account(SpinStatus::Collected, 3), player.full_permission(), books(false));
+        accounts.extend(extra.iter().map(|(k, a, _)| (*k, a.clone())));
+        mollusk().process_instruction(&ix, &accounts)
+    };
+    let list = |players: &[(Pubkey, i64)]| seated(0, players)[0].1.clone();
+
+    // The station, then the list: the wallet's seat is refreshed, and nobody else's.
+    let seat = Pubkey::new_unique();
+    let result = bet(&[(seat, station(), false), (seated_key(0), list(&[(other, NOW - 50), (player.user, NOW - 100)]), true)]);
+    assert_eq!(result.raw_result, Ok(()));
+    let s = seated_after(0, &result.resulting_accounts);
+    assert_eq!((s.count, s.seen[0], s.seen[1]), (2, NOW - 50, NOW));
+    assert_eq!(player.trailer_after(&result.resulting_accounts).unwrap().observer, seat.to_bytes(), "the station still watches");
+    println!("resolve_bet, reusing the spin, 3 bets, watched, refreshing the seat: {} CU", result.compute_units_consumed);
+
+    // The list alone: refreshed, and no station.
+    let result = bet(&[(seated_key(0), list(&[(player.user, NOW - 100)]), true)]);
+    assert_eq!(result.raw_result, Ok(()));
+    assert_eq!(seated_after(0, &result.resulting_accounts).seen[0], NOW);
+    assert_eq!(player.trailer_after(&result.resulting_accounts).unwrap().observer, [0; 32]);
+
+    // Seated by the session key, or not at all: a bet seats nobody. Gone idle: not brought back.
+    for (players, what) in [
+        (vec![(player.session, NOW - 100)], "the session key"),
+        (vec![(other, NOW - 100)], "not seated"),
+        (vec![(player.user, NOW - roulette::constants::SEATED_IDLE_SECS)], "idle"),
+    ] {
+        let result = bet(&[(seated_key(0), list(&players), true)]);
+        assert_eq!(result.raw_result, Ok(()), "{what}");
+        let s = seated_after(0, &result.resulting_accounts);
+        assert!(!s.players[..s.count as usize].contains(&player.user.to_bytes()), "{what}");
+        assert!(s.seen[..s.count as usize].iter().all(|seen| *seen != NOW), "{what}");
+    }
+
+    // Another table's list is refused, and the settle unwinds with it.
+    let result = bet(&[(seated_key(1), seated(1, &[(player.user, NOW - 100)])[0].1.clone(), true)]);
+    assert_eq!(result.raw_result, core(casino_core::CoreError::InvalidPDA));
 }

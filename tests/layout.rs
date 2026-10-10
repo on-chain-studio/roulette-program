@@ -210,6 +210,15 @@ fn the_wire_discriminators_never_move() {
     // A table's round: the task's crank, and the VRF callback the crank's request names.
     assert_eq!(ix::TICK, 25);
     assert_eq!(ix::CALLBACK_ROUND, 26);
+    assert_eq!(ix::JOIN_TABLE, 27);
+    assert_eq!(ix::LEAVE_TABLE, 28);
+    assert_eq!(ix::REQUEST_PULL_BACK, 29);
+    assert_eq!(ix::RESOLVE_PULL_BACK, 30);
+    // The house's payout task, named by the ball's callback.
+    assert_eq!(ix::PAY_SPIN, 31);
+    // The casino floor seats and unseats players by these.
+    assert_eq!(ix::SEAT_PLAYER, 32);
+    assert_eq!(ix::UNSEAT_PLAYER, 33);
 }
 
 #[test]
@@ -222,9 +231,10 @@ fn the_table_is_read_by_offset() {
         [
             offset_of!(Table, discriminator), offset_of!(Table, version), offset_of!(Table, id), offset_of!(Table, round),
             offset_of!(Table, deadline), offset_of!(Table, landed_at), offset_of!(Table, phase), offset_of!(Table, number),
-            offset_of!(Table, bettors), offset_of!(Table, history_len), offset_of!(Table, seed), offset_of!(Table, history),
+            offset_of!(Table, bettors), offset_of!(Table, history_len), offset_of!(Table, closed_at), offset_of!(Table, seed),
+            offset_of!(Table, history),
         ],
-        [0, 8, 16, 24, 32, 40, 48, 49, 50, 51, 56, 88]
+        [0, 8, 16, 24, 32, 40, 48, 49, 50, 51, 52, 56, 88]
     );
     assert_eq!((HISTORY, MAX_BETTORS), (32, 12));
     assert_eq!((Phase::Landed as u8, Phase::Betting as u8, Phase::Spinning as u8), (0, 1, 2));
@@ -232,6 +242,43 @@ fn the_table_is_read_by_offset() {
     assert_eq!(Bettors::SIZE, 40 + 32 * 12);
     // The spin's round sits where every spin before it wrote zeros.
     assert_eq!(offset_of!(roulette::state::spin::Spin, round), 116);
+}
+
+#[test]
+fn the_floor_reads_the_wheel_and_who_bet_in_a_round_by_offset() {
+    // The casino floor boots a seated player who lets a betting window go by without a bet, and
+    // does it without linking this crate: it reads the table and the player's spin by these.
+    use casino_core::observe::{self, Observable};
+    use core::mem::offset_of;
+    use roulette::state::spin::Spin;
+    use roulette::state::table::{Phase, Table};
+
+    // The table: `round` u64 at 24, `deadline` i64 at 32 (while Betting, when the window shuts),
+    // `phase` u8 at 48 (0 Landed, 1 Betting, 2 Spinning), `closed_at` u32 at 52.
+    let mut t = Table::new(3);
+    t.round = 0x0102_0304_0506_0708;
+    t.deadline = -2;
+    t.phase = Phase::Betting as u8;
+    t.closed_at = 0x0A0B_0C0D;
+    let bytes = bytemuck::bytes_of(&t);
+    assert_eq!(bytes[24..32], t.round.to_le_bytes());
+    assert_eq!(bytes[32..40], (-2i64).to_le_bytes());
+    assert_eq!(bytes[48], 1);
+    assert_eq!(bytes[52..56], 0x0A0B_0C0Du32.to_le_bytes());
+    assert_eq!((Phase::Landed as u8, Phase::Betting as u8, Phase::Spinning as u8), (0, 1, 2));
+
+    // The spin, `["spin", wallet]`: its last 344 bytes are the trailer, at 480 of 824. A bet in
+    // round N says `round` N (u64 at 24 of the trailer) with a `status` (u8 at 9) other than
+    // IDLE: PENDING from its settle, RESULT once the ball lands, SETTLED once paid. A layout taken
+    // back whole says IDLE, still at round N; `config_id` (u64 at 32) is the table.
+    assert_eq!((offset_of!(Observable, kind), offset_of!(Observable, status)), (8, 9));
+    assert_eq!((offset_of!(Observable, round), offset_of!(Observable, config_id), offset_of!(Observable, stake)), (24, 32, 40));
+    assert_eq!(Spin::OBSERVED_SIZE - observe::SIZE, 480);
+    assert_eq!((observe::IDLE, observe::PENDING, observe::RESULT, observe::SETTLED, observe::KIND_ROULETTE), (0, 1, 2, 3, 2));
+    let trailer = Observable { status: observe::PENDING, round: 9, config_id: 1, ..Observable::new(observe::KIND_ROULETTE) };
+    let mut data = vec![0u8; Spin::OBSERVED_SIZE];
+    data[480..].copy_from_slice(bytemuck::bytes_of(&trailer));
+    assert_eq!((data[480 + 9], &data[480 + 24..480 + 32], &data[480 + 32..480 + 40]), (1, &9u64.to_le_bytes()[..], &1u64.to_le_bytes()[..]));
 }
 
 mod wire {
@@ -245,7 +292,7 @@ mod wire {
 
     #[test]
     fn the_reserved_and_unused_numbers_reach_nothing() {
-        for unused in [0, 15, 27, 255] {
+        for unused in [0, 15, 34, 255] {
             assert!(Roulette::instruction(&input(unused, &[])).is_err(), "{unused} was answered");
         }
         assert!(Roulette::instruction(&[17, 0, 0, 0]).is_err(), "a short tag was answered");
