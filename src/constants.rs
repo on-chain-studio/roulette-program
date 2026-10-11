@@ -27,6 +27,11 @@ pub const HOUSE_BUMP: u8 = 253;
 pub const IDENTITY: Pubkey = Pubkey::from_str_const("HzWS4JAyhZESRGdmB7xEsG99JDhthnQ7JDZnkRDwXcin");
 pub const IDENTITY_BUMP: u8 = 253;
 
+/// The signer the rollup's scheduler fires the house's tasks with
+/// (`casino_core::observe::executor(HOUSE)`), written out like the house: a `Tick` or `PaySpin`
+/// it signs is the task's own fire.
+pub const EXECUTOR: Pubkey = Pubkey::from_str_const("EzEb1h9d5ShE1ub6Jdhr3B8FQrAqZD1kY4LPqYHVUPkk");
+
 /// The oracle queue a table's round asks for its ball on: the rollup's, as every client's reveal
 /// names it. Fixed, because the round's task is scheduled by whoever bets first and must not take
 /// a queue from them; a hand-cranked `Tick` may name another.
@@ -83,6 +88,7 @@ mod tests {
     fn the_house_constants_agree_with_their_derivation() {
         assert_eq!(Pubkey::find_program_address(&[b"house"], &crate::ID), (HOUSE, HOUSE_BUMP));
         assert_eq!(Pubkey::find_program_address(&[b"identity"], &crate::ID), (IDENTITY, IDENTITY_BUMP));
+        assert_eq!(casino_core::observe::executor(&HOUSE), EXECUTOR);
     }
 
     #[test]

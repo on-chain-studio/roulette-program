@@ -1511,8 +1511,22 @@ fn instruction_of(ix: casino_core::chain::Instruction) -> Instruction {
 }
 
 /// The round's `Tick`, as its task fires it.
+/// The round's `Tick` as anyone may crank it by hand: no deadline named, no executor.
 fn tick(id: u64, round: u64) -> Instruction {
-    instruction_of(roulette::utils::round::tick_instruction(&core_key(&table_key(id)), &core_key(&bettors_key(id)), &core_key(&seated_key(id)), round))
+    let mut ix = own_tick(id, round, 0);
+    ix.accounts.pop();
+    ix.data.truncate(16);
+    ix
+}
+
+/// The round's `Tick` as its own task fires it: landing on `deadline`, signed by the house's
+/// crank executor.
+fn own_tick(id: u64, round: u64, deadline: i64) -> Instruction {
+    instruction_of(roulette::utils::round::tick_instruction(&core_key(&table_key(id)), &core_key(&bettors_key(id)), &core_key(&seated_key(id)), round, deadline))
+}
+
+fn executor() -> Pubkey {
+    fixed(roulette::constants::EXECUTOR)
 }
 
 /// A VRF request as the stand-in recorded it: the input, the callback's number, its accounts
@@ -1554,7 +1568,7 @@ fn answer(request: &Request, randomness: [u8; 32]) -> Instruction {
 /// `callback_round` for round `round` of table `id`, on `spins`, the house's three accounts first.
 fn callback_round(id: u64, round: u64, randomness: [u8; 32], spins: &[Pubkey]) -> Instruction {
     let keys: Vec<[u8; 32]> = spins.iter().map(|k| k.to_bytes()).collect();
-    let metas = roulette::utils::round::callback_metas(&core_key(&table_key(id)), &keys);
+    let metas = roulette::utils::round::callback_metas(&core_key(&table_key(id)), &keys, &core_key(&bettors_key(id)));
     let request = Request {
         caller_seed: [0; 32],
         program: program(),
@@ -1655,7 +1669,8 @@ fn a_bet_at_a_landed_table_opens_the_next_round_and_schedules_its_tick() {
     assert_eq!(task.program, program());
     let mut data = 25u64.to_le_bytes().to_vec();
     data.extend_from_slice(&42u64.to_le_bytes());
-    assert_eq!(task.data, data);
+    data.extend_from_slice(&(NOW + roulette::constants::BETTING_SECS).to_le_bytes());
+    assert_eq!(task.data, data, "the round, and the deadline it lands on");
     assert_eq!(
         task.accounts,
         vec![
@@ -1670,6 +1685,7 @@ fn a_bet_at_a_landed_table_opens_the_next_round_and_schedules_its_tick() {
             (Pubkey::default(), false, false),
             (vrf(), false, false),
             (seated_key(0), false, false),
+            (executor(), true, false),
         ]
     );
     println!("resolve_bet, opening a round: {} CU", result.compute_units_consumed);
@@ -1726,7 +1742,8 @@ fn the_tick_waits_for_the_deadline_then_asks_for_one_ball_for_the_round() {
     // The task's own at-once fire: noted, nothing else.
     let mut early = Wheel::betting(0, 9, NOW + 1, &spins);
     early.bettors.arming = 1;
-    let result = mollusk().process_instruction(&ix, &named(&ix, &early.accounts()));
+    let armed = own_tick(0, 9, NOW + 1);
+    let result = mollusk().process_instruction(&armed, &named(&armed, &early.accounts()));
     assert_eq!(result.raw_result, Ok(()));
     assert!(calls_to(vrf()).is_empty() && calls_to(magic()).is_empty(), "the window is open: nothing");
     let after = Wheel::after(0, &result.resulting_accounts);
@@ -1747,8 +1764,9 @@ fn the_tick_waits_for_the_deadline_then_asks_for_one_ball_for_the_round() {
     assert_eq!(request.caller_seed, roulette::utils::round::caller_seed(&core_key(&table_key(0)), 9));
     let mut want = vec![(table_key(0), false, true), (pda(&[b"house"]), false, true), (magic_context(), false, true), (magic(), false, false)];
     want.extend(spins.iter().map(|k| (*k, false, true)));
-    assert_eq!(request.accounts, want, "the table, the house's three, then every spin in the round");
-    assert_eq!(request.accounts.len(), 16);
+    want.push((bettors_key(0), false, true));
+    assert_eq!(request.accounts, want, "the table, the house's three, every spin in the round, then the list");
+    assert_eq!(request.accounts.len(), 17);
     let spun = (roulette::constants::SPIN_SECS + roulette::constants::RESULT_SECS) as u64;
     assert_eq!(
         ticks_scheduled(),
@@ -1766,37 +1784,63 @@ fn the_tick_waits_for_the_deadline_then_asks_for_one_ball_for_the_round() {
     assert_eq!(result.raw_result, Ok(()));
     let requests = calls_to(vrf());
     assert_eq!(requests.len(), 1, "a ball, with nobody in the round");
-    assert_eq!(requested(&requests[0]).accounts, vec![(table_key(0), false, true), (pda(&[b"house"]), false, true), (magic_context(), false, true), (magic(), false, false)]);
+    assert_eq!(requested(&requests[0]).accounts, vec![(table_key(0), false, true), (pda(&[b"house"]), false, true), (magic_context(), false, true), (magic(), false, false), (bettors_key(0), false, true)]);
     let w = Wheel::after(0, &result.resulting_accounts);
     assert_eq!((w.table.phase(), w.table.closed_at), (Phase::Spinning, NOW as u32));
 }
 
 #[test]
 #[ignore = "needs cargo build-sbf"]
-fn a_fire_landing_before_its_deadline_schedules_the_timer_again_for_what_remains() {
-    // The rollup's clock a second behind the scheduler's: the landing fire finds the deadline
-    // ahead, its arming fire long come. It is no dead end: the same task lands again on the
-    // deadline, and notes its own arming fire to come. Nothing else moves; nothing is asked.
+fn the_task_s_own_fire_is_its_deadline_whatever_the_clock_reads() {
+    // The rollup's clock a second behind the scheduler's: the task's own fire, signed by the
+    // house's crank executor and naming the deadline it was armed for, acts for that deadline.
     let table = core_key(&table_key(0));
     let spins = [Pubkey::new_unique()];
-    let mut landed = Wheel::landed(0, 9);
-    landed.table.deadline = NOW + 1;
-    for (what, w, round) in [("betting", Wheel::betting(0, 9, NOW + 1, &spins), 9), ("the ball on show", landed, 9)] {
-        let ix = tick(0, round);
-        let result = mollusk().process_instruction(&ix, &named(&ix, &w.accounts()));
-        assert_eq!(result.raw_result, Ok(()), "{what}");
-        assert!(calls_to(vrf()).is_empty(), "{what}");
-        assert_eq!(ticks_scheduled(), vec![(roulette::utils::round::tick_id(&table, 9), 1_000, 2, 9)], "{what}: the same task, landing on the deadline");
-        assert!(magic_calls(7).is_empty(), "{what}: nothing cancelled");
-        let after = Wheel::after(0, &result.resulting_accounts);
-        assert_eq!((after.table, after.bettors.arming), (w.table, 1), "{what}: the table untouched, the arming fire to come");
-        println!("tick, {what}, a fire landing a second early: {} CU", result.compute_units_consumed);
+    let betting = Wheel::betting(0, 9, NOW + 1, &spins);
+    let fire = |ix: &Instruction, w: &Wheel| mollusk().process_instruction(ix, &named(ix, &w.accounts()));
 
-        // That task's own arming fire, then its landing: on time, the round moves on.
-        let result = mollusk().process_instruction(&ix, &named(&ix, &Wheel::after(0, &result.resulting_accounts).accounts()));
-        assert_eq!(result.raw_result, Ok(()));
-        assert!(calls_to(magic()).is_empty(), "{what}: the arming fire is only noted");
+    let result = fire(&own_tick(0, 9, NOW + 1), &betting);
+    assert_eq!(result.raw_result, Ok(()));
+    let w = Wheel::after(0, &result.resulting_accounts);
+    assert_eq!((w.table.phase(), w.table.closed_at), (Phase::Spinning, (NOW + 1) as u32), "closed for its deadline, a second before the clock got there");
+    assert_eq!(calls_to(vrf()).len(), 1, "the ball, asked once");
+    let end = NOW + 1 + roulette::constants::SPIN_SECS + roulette::constants::RESULT_SECS;
+    // Scheduled from the moment it stands for, as the scheduler's own clock does.
+    assert_eq!(ticks_scheduled(), vec![(roulette::utils::round::tick_id(&table, 9), (end - NOW - 1) as u64 * 1_000, 2, 9)], "the same task, on to the result's end");
+    assert_eq!(w.bettors.arming, 1, "its arming fire to come");
+    println!("tick, the task's own fire a second early, closing: {} CU", result.compute_units_consumed);
+
+    // Anyone else, before the deadline: nothing — nobody closes betting early.
+    for (what, ix) in [("a hand crank", tick(0, 9)), ("naming a deadline, unsigned", {
+        let mut ix = own_tick(0, 9, NOW + 1);
+        ix.accounts.last_mut().unwrap().is_signer = false;
+        ix
+    })] {
+        let result = fire(&ix, &betting);
+        assert_eq!(result.raw_result, Ok(()), "{what}");
+        assert_eq!((Wheel::after(0, &result.resulting_accounts).table, calls_to(vrf()).len(), calls_to(magic()).len()), (betting.table, 0, 0), "{what}");
     }
+    // A stranger cannot sign as the executor: a signer with another key is a hand crank.
+    let mut stranger = own_tick(0, 9, NOW + 1);
+    stranger.accounts.last_mut().unwrap().pubkey = Pubkey::new_unique();
+    let result = fire(&stranger, &betting);
+    assert_eq!((result.raw_result, calls_to(vrf()).len()), (Ok(()), 0), "not the executor");
+
+    // A fire for a deadline the table has moved past: nothing.
+    let result = fire(&own_tick(0, 9, NOW - 30), &betting);
+    assert_eq!(result.raw_result, Ok(()));
+    assert_eq!((Wheel::after(0, &result.resulting_accounts).table, calls_to(vrf()).len(), calls_to(magic()).len()), (betting.table, 0, 0), "stale");
+
+    // The result's end, a second early: the wheel rolls on for it.
+    let mut shown = Wheel::landed(0, 9);
+    shown.table.deadline = NOW + 1;
+    let mut known = shown.accounts().to_vec();
+    known.extend(seated(0, &[(Pubkey::new_unique(), NOW)]));
+    let ix = own_tick(0, 9, NOW + 1);
+    let result = mollusk().process_instruction(&ix, &named(&ix, &known));
+    assert_eq!(result.raw_result, Ok(()));
+    let w = Wheel::after(0, &result.resulting_accounts);
+    assert_eq!((w.table.round, w.table.phase(), w.table.deadline), (10, Phase::Betting, NOW + 1 + roulette::constants::BETTING_SECS), "the next round, from the deadline");
 }
 
 #[test]
@@ -2216,7 +2260,8 @@ fn the_first_player_to_sit_at_a_new_table_makes_it_and_starts_the_wheel() {
     assert_eq!(schedules.len(), 1, "the round's task");
     let task = scheduled(&schedules[0]);
     assert_eq!(task.id, roulette::utils::round::tick_id(&core_key(&table_key(1)), 1));
-    assert_eq!(task.accounts.last(), Some(&(seated_key(1), false, false)), "the task reads who is seated, and only reads it");
+    assert_eq!(task.accounts[10], (seated_key(1), false, false), "the task reads who is seated, and only reads it");
+    assert_eq!(task.accounts.last(), Some(&(executor(), true, false)), "signed by the house's crank executor");
     println!("join_table, a new table: {} CU", result.compute_units_consumed);
 
     // Not a table on the shelf, or not signed: refused.
@@ -2537,7 +2582,16 @@ fn paid(player: &Player, status: SpinStatus, number: u8, closed: i64) -> mollusk
 
 /// As [`paid`], with the spin noting its task's arming fire still to come (`arming` 1) or come.
 fn paid_arming(player: &Player, status: SpinStatus, number: u8, closed: i64, arming: u8) -> mollusk_svm::result::InstructionResult {
-    let ix = pay_spin(player, 0);
+    paid_by(player, status, number, closed, arming, false)
+}
+
+/// As [`paid_arming`], fired by the spin's own task (`own`, signed by the crank executor) or by
+/// anyone else.
+fn paid_by(player: &Player, status: SpinStatus, number: u8, closed: i64, arming: u8, own: bool) -> mollusk_svm::result::InstructionResult {
+    let mut ix = pay_spin(player, 0);
+    if !own {
+        ix.accounts.pop();
+    }
     let mut spin = waiting(player, 0, 9, [0; 32]);
     {
         let s = bytemuck::from_bytes_mut::<Spin>(&mut spin.data[..Spin::SIZE]);
@@ -2559,25 +2613,27 @@ fn paid_arming(player: &Player, status: SpinStatus, number: u8, closed: i64, arm
 fn the_house_pays_a_landed_spin_once_its_ball_has_rolled() {
     let player = Player::new();
     let spin = roulette::constants::SPIN_SECS;
-    // On 17: the straight-up pays 0.36, the red loses. The task's own at-once fire, the ball still
-    // rolling for the people at the table: noted, nothing paid.
-    let result = paid_arming(&player, SpinStatus::Rolled, 17, spin - 3, 1);
+    // On 17: the straight-up pays 0.36, the red loses. Before the ball has rolled, anyone else
+    // pays nothing.
+    let result = paid(&player, SpinStatus::Rolled, 17, spin - 1);
     assert_eq!(result.raw_result, Ok(()));
-    assert!(calls_to(vault()).is_empty() && calls_to(magic()).is_empty(), "the ball is still rolling");
+    assert!(calls_to(vault()).is_empty() && calls_to(magic()).is_empty(), "the ball is still rolling for the people at the table");
+    assert_eq!(player.spin_after(&result.resulting_accounts).0.status, SpinStatus::Rolled as u64);
+
+    // The task's own at-once fire: noted, nothing paid.
+    let result = paid_by(&player, SpinStatus::Rolled, 17, spin - 3, 1, true);
+    assert_eq!(result.raw_result, Ok(()));
+    assert!(calls_to(vault()).is_empty() && calls_to(magic()).is_empty());
     let (s, _, _) = player.spin_after(&result.resulting_accounts);
     assert_eq!((s.status, s.arming), (SpinStatus::Rolled as u64, 0));
 
-    // The paying fire landing a second early (the rollup's clock behind): no dead end, the same
-    // task lands again when the ball has rolled; nothing is paid yet.
-    let result = paid(&player, SpinStatus::Rolled, 17, spin - 1);
+    // The task's own paying fire, the rollup's clock a second behind: it is the moment the ball
+    // has rolled, and pays.
+    let result = paid_by(&player, SpinStatus::Rolled, 17, spin - 1, 0, true);
     assert_eq!(result.raw_result, Ok(()));
-    assert!(calls_to(vault()).is_empty());
-    let (_, pays) = publishes_and_pays();
-    assert_eq!(pays.len(), 1);
-    assert_eq!((pays[0].id, pays[0].interval, pays[0].iterations), (roulette::utils::round::pay_id(&core_key(&player.spin), 9), 1_000, 2));
-    let (s, _, _) = player.spin_after(&result.resulting_accounts);
-    assert_eq!((s.status, s.arming), (SpinStatus::Rolled as u64, 1), "its arming fire to come");
-    println!("pay_spin, a fire landing a second early: {} CU", result.compute_units_consumed);
+    assert_eq!(calls_to(vault()).len(), 1, "paid on its own fire");
+    assert_eq!(player.spin_after(&result.resulting_accounts).0.status, SpinStatus::Collected as u64);
+    println!("pay_spin, its own fire a second early: {} CU", result.compute_units_consumed);
 
     let result = paid(&player, SpinStatus::Rolled, 17, spin);
     assert_eq!(result.raw_result, Ok(()));

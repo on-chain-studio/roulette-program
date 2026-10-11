@@ -98,12 +98,13 @@ pub async fn wheel(at: &casino_ops::Endpoint, id: u64) -> Result<Option<RoundTab
     Ok(casino_ops::decode::<RoundTable>(&account.data).filter(|t| t.discriminator == table_state::DISCRIMINATOR))
 }
 
-/// Table `id`'s `Tick` for `round`, on the accounts its task names. Permissionless.
+/// Table `id`'s `Tick` for `round`, on the accounts its task names but its executor, and naming no
+/// deadline: a hand crank, which acts only once the clock is past the table's deadline.
 pub fn tick_instruction(id: u64, round: u64) -> Instruction {
     built(generated::Roulette::tick_instruction(
         table_of(id), bettors_of(id), house(), MAGIC_CONTEXT, MAGIC_PROGRAM, identity(), roulette::constants::ORACLE_QUEUE,
         roulette::constants::SLOT_HASHES, SYSTEM_PROGRAM, casino_core::ids::VRF_PROGRAM,
-        vec![casino_ops::AccountMeta::new_readonly(seated_of(id), false)], Tick { round },
+        vec![casino_ops::AccountMeta::new_readonly(seated_of(id), false)], Tick { round, deadline: None },
     ))
     .expect("the tick's accounts are all given")
 }
@@ -595,12 +596,12 @@ mod tests {
     #[test]
     fn a_hand_cranked_tick_is_the_round_s_own() {
         let ix = tick_instruction(1, 9);
-        let task = roulette::utils::round::tick_instruction(&table_of(1), &bettors_of(1), &seated_of(1), 9);
+        let task = roulette::utils::round::tick_instruction(&table_of(1), &bettors_of(1), &seated_of(1), 9, 1_000);
         assert_eq!(number(&ix), 25);
-        assert_eq!(ix.data, task.data);
+        assert_eq!(ix.data[..], task.data[..16], "the round; no deadline: a hand crank waits for the clock");
         let here: Vec<_> = ix.accounts.iter().map(|m| (m.pubkey, m.is_signer, m.is_writable)).collect();
         let there: Vec<_> = task.accounts.iter().map(|m| (m.pubkey, m.is_signer, m.is_writable)).collect();
-        assert_eq!(here, there);
+        assert_eq!(here[..], there[..there.len() - 1], "the task's accounts but its executor");
     }
 
     /// A bet's settle names the table's accounts after the spin's, and a station after them.

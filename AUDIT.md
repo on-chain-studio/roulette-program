@@ -233,22 +233,25 @@ retried.
   task (by its next fire). A late answer moves the task from the callback (`bettors`/`seated`
   keys searched there: ~28k CU for one spin). `PaySpin` is one paying fire at `closed_at +
   SPIN_SECS`, or one fire at once if already due.
-- A fire before its deadline is never a dead end. Each schedule notes whether its at-once fire
-  is to come (`Bettors::arming`, the top half of the old `u64` count; `Spin::arming`, a padding
-  byte); that fire is noted and does nothing. Any other fire before the deadline — the rollup's
-  clock a moment behind, or a hand crank — schedules the same task again for the time that
-  remains (a timer, not a retry: nothing was attempted). The callback's late re-arm cannot reach
-  the list's note, so its arming fire reschedules once more, harmlessly. A `PaySpin` task from
-  before this build names no Magic accounts and cannot reschedule: that spin waits for
-  `RequestCollect`.
+- The task's own fire is its deadline (owner decision, same day). `Tick`'s data names the
+  deadline the task was armed for, and the task signs as the house's crank executor
+  (`constants::EXECUTOR`, pinned to `observe::executor(HOUSE)` by a unit test); `PaySpin`'s task
+  signs the same way. Such a fire acts for its deadline whatever the rollup's clock reads (the
+  tick takes the deadline as now), except the scheduler's at-once arming fire — noted in
+  `Bettors::arming` (the top half of the old `u64` count) or `Spin::arming` (a padding byte) —
+  and a tick for a deadline the table has moved past, which do nothing. Anyone else needs the
+  clock past the deadline: a stranger signing with another key, or the executor's key unsigned,
+  is a hand crank. The round's VRF callback now carries the bettors' list last (17 accounts with
+  12 spins), so a late answer notes its re-armed task's arming fire; a request from before it
+  re-arms nothing, and the overdue table restarts with the next player. A task from before this
+  build signs as nobody and keeps the clock gates.
 
 **Parked.** An unanswered request leaves the round waiting in the air (bets refused, the wheel
 held) and a pre-round spin `Requested`, until a separate fix decides what a stuck round needs.
 
 **To check.** That no path asks the oracle twice for one round or one spin; that a round left
-Spinning holds no player's stake beyond what the collect paths already cover. That the rollup's
-clock and the scheduler agree to within the remaining-time reschedule (an early fire costs one
-more fire). On a real rollup: that a task's arming fire really comes at once, as casino-core's
+Spinning holds no player's stake beyond what the collect paths already cover. That only the
+scheduler can sign as the house's crank executor, so no one else's call skips the clock. On a real rollup: that a task's arming fire really comes at once, as casino-core's
 `task.rs` documents.
 
 **Over budget, found, not fixed.** `callback_round` with 12 watched spins of 16 bets measures

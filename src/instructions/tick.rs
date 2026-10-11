@@ -2,17 +2,18 @@ use borsh::{BorshDeserialize, BorshSerialize};
 use casino_core::chain::*;
 use casino_core::{pda, task, vrf, CoreError};
 
-use crate::constants::{HOUSE, HOUSE_BUMP, IDENTITY, IDENTITY_BUMP, RESULT_SECS, SPIN_SECS};
+use crate::constants::{EXECUTOR, HOUSE, HOUSE_BUMP, IDENTITY, IDENTITY_BUMP, RESULT_SECS, SPIN_SECS};
 use crate::state::table::{Bettors, Phase, Seated, Table};
 use crate::utils::round;
 
 /// The table's round running itself, fired at its deadlines and nowhere between: the round's one
 /// task (`tick_id`) lands on the betting's close, and is scheduled again from that fire, under the
 /// same id, to land on the result's end (`round::at`). Every move is gated by the phase and the
-/// clock. A fire before its deadline is the task's own at-once fire, noted and nothing more, or a
-/// fire landing early (the rollup's clock a moment behind) or a hand crank, after which the timer
-/// schedules itself again for the time that remains — never a dead end, and never a retry.
-/// Permissionless: anyone holding the same accounts may crank a round whose task was lost.
+/// clock — except the task's own landing fire, signed by the house's crank executor, which is the
+/// deadline it was armed for (its data names it) whatever the rollup's clock reads. The
+/// scheduler's at-once arming fire is only noted (`Bettors::arming`), and a fire for a deadline
+/// the table has moved past does nothing. Permissionless: anyone holding the same accounts may
+/// crank a round whose task was lost, once the clock is past its deadline.
 ///
 /// At the betting deadline the round closes — no bet joins it from then on — and the house asks
 /// the VRF for the ball, the callback named with the table and every spin in the round; a round
@@ -28,10 +29,37 @@ use crate::utils::round;
 /// A task scheduled before the seated list existed names one account fewer; with no list it takes
 /// nobody to be seated, and stops the wheel when its round has landed.
 /// Accounts: [table (w), bettors (w), house (w), magic_context (w), magic_program, identity,
-///            oracle_queue (w), slot_hashes, system_program, vrf_program, seated?]
-#[derive(BorshDeserialize, BorshSerialize)]
+///            oracle_queue (w), slot_hashes, system_program, vrf_program, seated?, executor (s)?]
 pub struct Tick {
     pub round: u64,
+    /// The deadline the round's task was scheduled to land on. A task from before this build, or
+    /// a hand crank, names none.
+    pub deadline: Option<i64>,
+}
+
+// Written out so a task from before the deadline rode in its data (eight bytes, the round alone)
+// still reads: the deadline is there only when its eight bytes are.
+impl BorshDeserialize for Tick {
+    fn deserialize_reader<R: borsh::io::Read>(reader: &mut R) -> borsh::io::Result<Self> {
+        let round = u64::deserialize_reader(reader)?;
+        let mut bytes = [0u8; 8];
+        let deadline = match reader.read(&mut bytes)? {
+            0 => None,
+            8 => Some(i64::from_le_bytes(bytes)),
+            _ => return Err(borsh::io::Error::new(borsh::io::ErrorKind::InvalidData, "a deadline is eight bytes")),
+        };
+        Ok(Self { round, deadline })
+    }
+}
+
+impl BorshSerialize for Tick {
+    fn serialize<W: borsh::io::Write>(&self, writer: &mut W) -> borsh::io::Result<()> {
+        self.round.serialize(writer)?;
+        match self.deadline {
+            Some(deadline) => deadline.serialize(writer),
+            None => Ok(()),
+        }
+    }
 }
 
 impl Tick {
@@ -50,6 +78,7 @@ impl Tick {
         system_program: &AccountInfo,
         vrf_program: &AccountInfo,
         seated_account: Option<&AccountInfo>,
+        executor: Option<&AccountInfo>,
     ) -> ProgramResult {
         let program_id = &crate::ID;
         if *house.address() != HOUSE || *identity.address() != IDENTITY {
@@ -72,24 +101,35 @@ impl Tick {
             return if self.round < t.round { stop() } else { Ok(()) };
         }
 
-        let now = unix_timestamp()?;
+        let mut now = unix_timestamp()?;
         let seated = seated_account.map(|s| *s.address()).unwrap_or_default();
         let b = Bettors::load_mut(bettors_account)?;
-        // Schedules `round`'s task to land `secs` from now, and notes whether its at-once fire is
+        // The round's own task, signed by the house's crank executor: its fire is the deadline it
+        // was armed for, whatever the rollup's clock reads — but not the scheduler's at-once
+        // arming fire, which is only noted, and not a fire for a deadline the table has moved past.
+        // Anyone else needs the clock past the deadline, so nobody closes betting early.
+        if executor.is_some_and(|e| e.is_signer() && *e.address() == EXECUTOR) {
+            if b.arming != 0 {
+                b.arming = 0;
+                return Ok(());
+            }
+            match self.deadline {
+                Some(deadline) if deadline != 0 && deadline == t.deadline => now = now.max(deadline),
+                _ => return Ok(()),
+            }
+        }
+        // Schedules `round`'s task to land on `deadline`, and notes whether its at-once fire is
         // still to come.
-        let arm = |b: &mut Bettors, round: u64, secs: i64| {
-            b.arming = round::arms(secs);
+        let arm = |b: &mut Bettors, round: u64, deadline: i64, now: i64| {
+            b.arming = round::arms(deadline - now);
             round::schedule_tick(
                 house, house_seeds, magic_context, magic_program, table_account.address(), bettors_account.address(),
-                &seated, round, secs,
+                &seated, round, deadline, now,
             )
         };
         match t.phase() {
             Phase::Landed if t.deadline == 0 => stop(),
-            Phase::Landed if now < t.deadline => {
-                let remaining = t.deadline - now;
-                not_due(b, |b| arm(b, self.round, remaining))
-            }
+            Phase::Landed if now < t.deadline => Ok(()),
             Phase::Landed => {
                 // The ball has been on show its time. Whoever is still seated keeps the wheel
                 // rolling; nobody seated stops it.
@@ -102,22 +142,15 @@ impl Tick {
                 // The fire landing here is its task's last, so there is nothing to cancel.
                 if anyone {
                     let next = t.open(b, now)?;
-                    arm(b, next, t.deadline - now)
+                    arm(b, next, t.deadline, now)
                 } else {
                     t.deadline = 0;
                     Ok(())
                 }
             }
-            // No deadline while the ball is in the air: the oracle's answer sets the next. The
-            // at-once fire of the task the close scheduled is noted as come.
-            Phase::Spinning => {
-                b.arming = 0;
-                Ok(())
-            }
-            Phase::Betting if now < t.deadline => {
-                let remaining = t.deadline - now;
-                not_due(b, |b| arm(b, self.round, remaining))
-            }
+            // No deadline while the ball is in the air: the oracle's answer sets the next.
+            Phase::Spinning => Ok(()),
+            Phase::Betting if now < t.deadline => Ok(()),
             Phase::Betting => {
                 // Betting past its deadline closes, and the ball is asked for, for every spin in
                 // the round — none, if nobody bet. The same task then lands on the result's end.
@@ -127,27 +160,14 @@ impl Tick {
                     program_id, house, identity, IDENTITY_BUMP, oracle_queue, system_program, slot_hashes, vrf_program,
                     round::caller_seed(table_account.address(), t.round),
                     crate::RouletteInstruction::CALLBACK_ROUND.to_le_bytes(),
-                    round::callback_metas(table_account.address(), spins),
+                    round::callback_metas(table_account.address(), spins, bettors_account.address()),
                     // The round rides the callback, so an answer for an earlier round can never land.
                     t.round.to_le_bytes().to_vec(),
                     house_seeds,
                     true,
                 )?;
-                arm(b, t.round, SPIN_SECS + RESULT_SECS)
+                arm(b, t.round, now + SPIN_SECS + RESULT_SECS, now)
             }
         }
     }
 }
-
-/// A fire before its deadline. The task's own at-once fire is expected, and only noted. Any other
-/// is a fire landing early — the rollup's clock a moment behind the scheduler's — or a hand crank,
-/// and the timer schedules itself again for the time that remains, so an early landing is never
-/// a dead end. Nothing is retried: the deadline has not come, and nothing has been attempted.
-fn not_due(b: &mut Bettors, rearm: impl FnOnce(&mut Bettors) -> ProgramResult) -> ProgramResult {
-    if b.arming != 0 {
-        b.arming = 0;
-        return Ok(());
-    }
-    rearm(b)
-}
-

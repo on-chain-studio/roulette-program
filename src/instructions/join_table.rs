@@ -97,7 +97,7 @@ pub fn seat(
         b.arming = round::arms(t.deadline - now);
         round::schedule_tick(
             house, house_seeds, magic_context, magic_program, table_account.address(), bettors_account.address(),
-            seated_account.address(), round, t.deadline - now,
+            seated_account.address(), round, t.deadline, now,
         )?;
     }
     Ok(())

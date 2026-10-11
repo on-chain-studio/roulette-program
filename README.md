@@ -97,10 +97,12 @@ A table's round runs itself:
    comes leaves the round waiting in the air. Bets are refused. The same fire schedules the
    round's task again, under the same id, to land on the result's end, `SPIN_SECS + RESULT_SECS`
    from the close.
-   A fire before its deadline is either the task's own at-once fire — the bettors' list notes it
-   is to come (`Bettors::arming`) — or one landing early (the rollup's clock a moment behind) or a
-   hand crank; then the timer schedules the same task again for the time that remains. A timer,
-   not a retry: nothing has been attempted. `PaySpin` does the same (`Spin::arming`).
+   The task's fire is its deadline: its data names the deadline it was armed for, and it is
+   signed by the house's crank executor (`constants::EXECUTOR`), so it acts for that deadline
+   whatever the rollup's clock reads. The scheduler's at-once arming fire is only noted
+   (`Bettors::arming`), and a fire for a deadline the table has moved past does nothing. Anyone
+   else (a hand crank) needs the clock past the deadline, so nobody closes betting early. `PaySpin`
+   is the same (`Spin::arming`; its task signs as the executor).
 4. The oracle's answer, `CallbackRound` (26), lands the ball: `number`, `seed`, `landed_at`, the
    number on top of `history`, phase Landed. Each spin still waiting in this round at this table
    is `Rolled` on it, its trailer showing the ball and what its layout pays there; for each spin a

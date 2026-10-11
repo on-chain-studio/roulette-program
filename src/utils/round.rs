@@ -9,7 +9,7 @@ use casino_core::magicblock::{MAGIC_CONTEXT_ID, MAGIC_PROGRAM_ID};
 use casino_core::magicblock::create_ephemeral_account;
 use casino_core::{observe, pda, permission, task, vrf, CoreError};
 
-use crate::constants::{HOUSE, IDENTITY, ORACLE_QUEUE, PRIVATE_CASINO, SLOT_HASHES};
+use crate::constants::{EXECUTOR, HOUSE, IDENTITY, ORACLE_QUEUE, PRIVATE_CASINO, SLOT_HASHES};
 use crate::state::table::{Bettors, Seated, Table};
 use crate::RouletteInstruction as ix;
 
@@ -40,13 +40,16 @@ pub fn arms(secs: i64) -> u32 {
     (secs > 0) as u32
 }
 
-/// The `Tick` the round's task fires, on the accounts it is scheduled with. Every key is fixed:
-/// the table's own, and the program's and the rollup's constants.
+/// The `Tick` the round's task fires, on the accounts it is scheduled with, naming the deadline it
+/// lands on, and signed by the house's crank executor — which the scheduler signs as, so the fire
+/// is known for the task's own. Every key is fixed: the table's own, and the program's and the
+/// rollup's constants.
 /// Accounts: [table (w), bettors (w), house (w), magic_context (w), magic_program, identity,
-///            oracle_queue (w), slot_hashes, system_program, vrf_program, seated]
-pub fn tick_instruction(table: &Pubkey, bettors: &Pubkey, seated: &Pubkey, round: u64) -> Instruction {
+///            oracle_queue (w), slot_hashes, system_program, vrf_program, seated, executor (s)]
+pub fn tick_instruction(table: &Pubkey, bettors: &Pubkey, seated: &Pubkey, round: u64, deadline: i64) -> Instruction {
     let mut data = ix::TICK.to_le_bytes().to_vec();
     data.extend_from_slice(&round.to_le_bytes());
+    data.extend_from_slice(&deadline.to_le_bytes());
     Instruction {
         program_id: crate::ID,
         accounts: vec![
@@ -63,14 +66,15 @@ pub fn tick_instruction(table: &Pubkey, bettors: &Pubkey, seated: &Pubkey, round
             // Read only: a table nobody has sat at has no list yet, and the rollup refuses a
             // transaction that would write an account that does not exist.
             AccountMeta::new_readonly(*seated, false),
+            AccountMeta::new_readonly(EXECUTOR, true),
         ],
         data,
     }
 }
 
-/// Schedules `round`'s `Tick` to land `secs` from now (see [`at`]), under its one id, replacing
+/// Schedules `round`'s `Tick` to land on `deadline` (see [`at`]), under its one id, replacing
 /// whatever it was to land on before: the betting's close, then the result's end, which opens the
-/// next round or stops the wheel.
+/// next round or stops the wheel. The caller notes the arming fire (`Bettors::arming`).
 #[allow(clippy::too_many_arguments)]
 pub fn schedule_tick(
     house: &AccountInfo,
@@ -81,12 +85,13 @@ pub fn schedule_tick(
     bettors: &Pubkey,
     seated: &Pubkey,
     round: u64,
-    secs: i64,
+    deadline: i64,
+    now: i64,
 ) -> ProgramResult {
-    let (interval, fires) = at(secs);
+    let (interval, fires) = at(deadline - now);
     task::schedule(
         house, house_seeds, magic_context, magic_program,
-        &tick_instruction(table, bettors, seated, round), tick_id(table, round), interval, fires,
+        &tick_instruction(table, bettors, seated, round, deadline), tick_id(table, round), interval, fires,
     )
 }
 
@@ -181,10 +186,10 @@ impl Payer {
         }
     }
 
-    /// The `PaySpin` a landed spin's task fires, paying `player_ledger`; the Magic context and
-    /// program last, so a fire landing early can schedule the task again.
+    /// The `PaySpin` a landed spin's task fires, paying `player_ledger`, signed by the house's
+    /// crank executor so the fire is known for the task's own.
     /// Accounts: [house (w), house_ledger (w), spin (w), player_ledger (w), table, vault_program,
-    ///            analytics (w), magic_context (w), magic_program]
+    ///            analytics (w), executor (s)]
     pub fn instruction(&self, spin: &Pubkey, player_ledger: &Pubkey, table: &Pubkey) -> Instruction {
         Instruction {
             program_id: crate::ID,
@@ -196,8 +201,7 @@ impl Payer {
                 AccountMeta::new_readonly(*table, false),
                 AccountMeta::new_readonly(casino_core::ids::VAULT_PROGRAM, false),
                 AccountMeta::new(self.analytics, false),
-                AccountMeta::new(MAGIC_CONTEXT_ID, false),
-                AccountMeta::new_readonly(MAGIC_PROGRAM_ID, false),
+                AccountMeta::new_readonly(EXECUTOR, true),
             ],
             data: ix::PAY_SPIN.to_le_bytes().to_vec(),
         }
@@ -226,12 +230,14 @@ impl Payer {
 
 /// The accounts the round's VRF callback is called with, after the identity that signs it: the
 /// table, then the house, the Magic context and the Magic program (so the callback can schedule
-/// the floor's publish of each watched spin), then every spin in the round.
-pub fn callback_metas(table: &Pubkey, spins: &[[u8; 32]]) -> Vec<vrf::SerializableAccountMeta> {
-    let mut metas = Vec::with_capacity(4 + spins.len());
+/// the floor's publish of each watched spin), then every spin in the round, then the bettors'
+/// list, whose `arming` a late answer notes when it moves the round's task.
+pub fn callback_metas(table: &Pubkey, spins: &[[u8; 32]], bettors: &Pubkey) -> Vec<vrf::SerializableAccountMeta> {
+    let mut metas = Vec::with_capacity(5 + spins.len());
     metas.push(vrf::SerializableAccountMeta { pubkey: *table, is_signer: false, is_writable: true });
     metas.extend(observe::callback_metas(&HOUSE));
     metas.extend(spins.iter().map(|k| vrf::SerializableAccountMeta { pubkey: Pubkey::new_from_array(*k), is_signer: false, is_writable: true }));
+    metas.push(vrf::SerializableAccountMeta { pubkey: *bettors, is_signer: false, is_writable: true });
     metas
 }
 

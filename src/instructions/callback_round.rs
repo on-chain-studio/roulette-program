@@ -5,7 +5,7 @@ use casino_core::{observe, pda, vrf, CoreError};
 use crate::constants::{HOUSE, HOUSE_BUMP, RESULT_SECS, SPIN_SECS};
 use crate::instructions::request_collect::payout;
 use crate::state::spin::{Spin, SpinStatus};
-use crate::state::table::{Phase, Table};
+use crate::state::table::{Bettors, Phase, Table};
 use crate::utils::round;
 
 /// The VRF oracle's answer for a table's round: 32 bytes of randomness signed by the VRF identity
@@ -41,7 +41,7 @@ impl CallbackRound {
         if !observe::can_publish(&HOUSE, rest) {
             return Err(CoreError::InvalidPDA.into());
         }
-        let (publish, spins) = rest.split_at(3);
+        let (publish, mut spins) = rest.split_at(3);
 
         let t = Table::load_mut(table_account)?;
         pda::validate(program_id, table_account, &[b"table", &Table::seeds(t.id)])?;
@@ -51,13 +51,29 @@ impl CallbackRound {
         let now = unix_timestamp()?;
         let number = t.land(&self.randomness, now);
         let (table_id, round) = (t.id, t.round);
+        // The bettors' list rides last, after the spins (a request from before it did not).
+        let bettors = match spins.split_last() {
+            Some((last, rest)) if last.owned_by(program_id) => match Bettors::load_mut(last) {
+                Ok(b) if b.id == table_id => {
+                    spins = rest;
+                    Some((last, b))
+                }
+                _ => None,
+            },
+            _ => None,
+        };
         let rolled = t.closed_at as i64 + SPIN_SECS;
         if t.deadline > rolled + RESULT_SECS {
-            round::schedule_tick(
-                &publish[0], &[b"house", &[HOUSE_BUMP]], &publish[1], &publish[2], table_account.address(),
-                &round::bettors_key(table_id), &round::seated_key(table_id), round,
-                t.deadline - now,
-            )?;
+            // A late answer: the round's task moves to the new end of the result. Without the
+            // list to note its arming fire on, it is left where it was — the table, overdue, starts
+            // again with the next player to sit or bet.
+            if let Some((account, b)) = bettors {
+                b.arming = round::arms(t.deadline - now);
+                round::schedule_tick(
+                    &publish[0], &[b"house", &[HOUSE_BUMP]], &publish[1], &publish[2], table_account.address(),
+                    account.address(), &round::seated_key(table_id), round, t.deadline, now,
+                )?;
+            }
         }
 
         let payer = (!spins.is_empty()).then(round::Payer::new);
