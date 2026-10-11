@@ -632,10 +632,13 @@ impl Roulette {
         table: &Account<'a>,
         vault_program: &Account<'a>,
         analytics: &mut Account<'a>,
+        rest: &Remaining<'a>,
     ) -> Result<()> {
+        let mut rest = rest.iter().map(|account| *account.as_view());
+        let magic = rest.next().zip(rest.next());
         Ok(pay_spin::PaySpin.process(
             house.info.as_view(), house_ledger.info.as_view(), spin.info.as_view(), player_ledger.info.as_view(),
-            table.info.as_view(), vault_program.info.as_view(), analytics.info.as_view(),
+            table.info.as_view(), vault_program.info.as_view(), analytics.info.as_view(), magic.as_ref().map(|(c, p)| (c, p)),
         )?)
     }
 

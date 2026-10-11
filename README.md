@@ -95,8 +95,12 @@ A table's round runs itself:
    ask the VRF once for the round, the callback named with the table, the house's three accounts
    and every spin in the round; `deadline` becomes 0. Nothing asks again: an answer that never
    comes leaves the round waiting in the air. Bets are refused. The same fire schedules the
-   result's end, `SPIN_SECS + RESULT_SECS` from the close, under a task of its own
-   (`round::result_id`).
+   round's task again, under the same id, to land on the result's end, `SPIN_SECS + RESULT_SECS`
+   from the close.
+   A fire before its deadline is either the task's own at-once fire — the bettors' list notes it
+   is to come (`Bettors::arming`) — or one landing early (the rollup's clock a moment behind) or a
+   hand crank; then the timer schedules the same task again for the time that remains. A timer,
+   not a retry: nothing has been attempted. `PaySpin` does the same (`Spin::arming`).
 4. The oracle's answer, `CallbackRound` (26), lands the ball: `number`, `seed`, `landed_at`, the
    number on top of `history`, phase Landed. Each spin still waiting in this round at this table
    is `Rolled` on it, its trailer showing the ball and what its layout pays there; for each spin a
@@ -104,7 +108,7 @@ A table's round runs itself:
    (closed by the admin) is passed over; a second or late answer is refused whole. Each spin's
    `PaySpin` is scheduled to land once, when the ball has rolled `SPIN_SECS` from the close. An
    answer after that pushes the result's end to `RESULT_SECS` from now, and the callback moves the
-   result's task to it (the payout, already due, fires at once).
+   round's task to it (the payout, already due, fires at once).
 5. At the result's end the tick opens the next round, with its task landing on its betting
    deadline, if anyone is seated, or stops the wheel (`deadline` 0). That fire is its task's last:
    nothing is cancelled. A task from before deadlines (a fire every second) is cancelled by its

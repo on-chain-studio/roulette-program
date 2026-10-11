@@ -92,10 +92,12 @@ pub fn seat(
 
     let t = Table::load_mut(table_account)?;
     if t.stopped(now) {
-        let round = t.open(Bettors::load_mut(bettors_account)?, now)?;
+        let b = Bettors::load_mut(bettors_account)?;
+        let round = t.open(b, now)?;
+        b.arming = round::arms(t.deadline - now);
         round::schedule_tick(
             house, house_seeds, magic_context, magic_program, table_account.address(), bettors_account.address(),
-            seated_account.address(), round, round::tick_id(table_account.address(), round), t.deadline - now,
+            seated_account.address(), round, t.deadline - now,
         )?;
     }
     Ok(())

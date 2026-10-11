@@ -18,17 +18,11 @@ pub fn seated_key(table_id: u64) -> Pubkey {
     Pubkey::find_program_address(&[b"seated", &Table::seeds(table_id)], &crate::ID).0
 }
 
-/// The task that closes a round's betting: one per table and round, so a later round's never
-/// replaces it.
+/// The task a round runs under: one per table and round, so a later round's never replaces it. It
+/// lands on the betting's close, then — scheduled again under the same id from that fire — on the
+/// result's end.
 pub fn tick_id(table: &Pubkey, round: u64) -> u64 {
     task::id(&[crate::ID.as_ref(), b"tick", table.as_ref(), &round.to_le_bytes()])
-}
-
-/// The task that ends a round's result, once its ball has rolled and been on show: a task of its
-/// own, scheduled by the fire that closed the betting, so no task is ever replaced from inside its
-/// own fire.
-pub fn result_id(table: &Pubkey, round: u64) -> u64 {
-    task::id(&[crate::ID.as_ref(), b"result", table.as_ref(), &round.to_le_bytes()])
 }
 
 /// A task's interval and fires for one fire landing `secs` from now. The scheduler fires a new
@@ -38,6 +32,12 @@ pub fn result_id(table: &Pubkey, round: u64) -> u64 {
 /// repeating clock: nothing fires but at a deadline.
 pub fn at(secs: i64) -> (u64, u64) {
     if secs <= 0 { (1, 1) } else { (secs as u64 * 1_000, 2) }
+}
+
+/// Whether a task scheduled to land `secs` from now has an at-once fire still to come (1) or not
+/// (0), as a timer's `arming` notes it.
+pub fn arms(secs: i64) -> u32 {
+    (secs > 0) as u32
 }
 
 /// The `Tick` the round's task fires, on the accounts it is scheduled with. Every key is fixed:
@@ -68,9 +68,9 @@ pub fn tick_instruction(table: &Pubkey, bettors: &Pubkey, seated: &Pubkey, round
     }
 }
 
-/// Schedules a `Tick` of `round` under task `id` to land `secs` from now (see [`at`]): at the
-/// betting's close (`tick_id`), and at the result's end (`result_id`), which opens the next round
-/// or stops the wheel.
+/// Schedules `round`'s `Tick` to land `secs` from now (see [`at`]), under its one id, replacing
+/// whatever it was to land on before: the betting's close, then the result's end, which opens the
+/// next round or stops the wheel.
 #[allow(clippy::too_many_arguments)]
 pub fn schedule_tick(
     house: &AccountInfo,
@@ -81,13 +81,12 @@ pub fn schedule_tick(
     bettors: &Pubkey,
     seated: &Pubkey,
     round: u64,
-    id: u64,
     secs: i64,
 ) -> ProgramResult {
     let (interval, fires) = at(secs);
     task::schedule(
         house, house_seeds, magic_context, magic_program,
-        &tick_instruction(table, bettors, seated, round), id, interval, fires,
+        &tick_instruction(table, bettors, seated, round), tick_id(table, round), interval, fires,
     )
 }
 
@@ -182,9 +181,10 @@ impl Payer {
         }
     }
 
-    /// The `PaySpin` a landed spin's task fires, paying `player_ledger`.
+    /// The `PaySpin` a landed spin's task fires, paying `player_ledger`; the Magic context and
+    /// program last, so a fire landing early can schedule the task again.
     /// Accounts: [house (w), house_ledger (w), spin (w), player_ledger (w), table, vault_program,
-    ///            analytics (w)]
+    ///            analytics (w), magic_context (w), magic_program]
     pub fn instruction(&self, spin: &Pubkey, player_ledger: &Pubkey, table: &Pubkey) -> Instruction {
         Instruction {
             program_id: crate::ID,
@@ -196,6 +196,8 @@ impl Payer {
                 AccountMeta::new_readonly(*table, false),
                 AccountMeta::new_readonly(casino_core::ids::VAULT_PROGRAM, false),
                 AccountMeta::new(self.analytics, false),
+                AccountMeta::new(MAGIC_CONTEXT_ID, false),
+                AccountMeta::new_readonly(MAGIC_PROGRAM_ID, false),
             ],
             data: ix::PAY_SPIN.to_le_bytes().to_vec(),
         }

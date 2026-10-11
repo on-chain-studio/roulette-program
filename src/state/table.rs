@@ -88,7 +88,12 @@ pub struct Bettors {
     pub id:            u64,
     /// The round these spins joined.
     pub round:         u64,
-    pub count:         u64,
+    pub count:         u32,
+    /// 1 while the at-once fire of the round's task, scheduled to land on a deadline, is still to
+    /// come; 0 once it has. A fire before the deadline with this 0 is one landing early, and the
+    /// task schedules itself again for what remains. Four bytes the list always wrote as zero
+    /// (the top of a `u64` count).
+    pub arming:        u32,
     pub spins:         [[u8; 32]; MAX_BETTORS],
 }
 

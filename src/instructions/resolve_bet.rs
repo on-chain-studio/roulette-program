@@ -155,7 +155,8 @@ impl ResolveBet {
             s.number = number;
             s.seed = seed;
             s.count = self.bets.len() as u8;
-            s._pad = [0; 2];
+            s.arming = 0;
+            s._pad = [0; 1];
             s.round = u32::try_from(round).map_err(|_| ProgramError::ArithmeticOverflow)?;
             s.bets = [Bet { amount: 0, kind: 0, a: 0, b: 0, _pad: [0; 5] }; MAX_BETS];
             for (slot, bet) in s.bets.iter_mut().zip(&self.bets) {
@@ -251,9 +252,10 @@ impl ResolveBet {
             // round, and the task that runs it.
             Phase::Landed if t.stopped(now) => {
                 let round = t.open(b, now)?;
+                b.arming = round::arms(t.deadline - now);
                 round::schedule_tick(
                     house, house_seeds, magic_context, magic_program, table_account.address(), bettors_account.address(),
-                    &round::seated_key(self.table_id), round, round::tick_id(table_account.address(), round), t.deadline - now,
+                    &round::seated_key(self.table_id), round, t.deadline - now,
                 )?;
             }
             Phase::Betting if now < t.deadline => {}

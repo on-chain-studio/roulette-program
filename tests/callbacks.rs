@@ -448,7 +448,7 @@ impl Wheel {
         w.table.deadline = deadline;
         w.table.bettors = spins.len() as u8;
         w.bettors.round = round;
-        w.bettors.count = spins.len() as u64;
+        w.bettors.count = spins.len() as u32;
         for (slot, k) in w.bettors.spins.iter_mut().zip(spins) {
             *slot = k.to_bytes();
         }
@@ -1723,11 +1723,14 @@ fn the_tick_waits_for_the_deadline_then_asks_for_one_ball_for_the_round() {
     let spins: Vec<Pubkey> = (0..MAX_BETTORS).map(|_| Pubkey::new_unique()).collect();
     let ix = tick(0, 9);
 
-    let early = Wheel::betting(0, 9, NOW + 1, &spins);
+    // The task's own at-once fire: noted, nothing else.
+    let mut early = Wheel::betting(0, 9, NOW + 1, &spins);
+    early.bettors.arming = 1;
     let result = mollusk().process_instruction(&ix, &named(&ix, &early.accounts()));
     assert_eq!(result.raw_result, Ok(()));
     assert!(calls_to(vrf()).is_empty() && calls_to(magic()).is_empty(), "the window is open: nothing");
-    assert_eq!(Wheel::after(0, &result.resulting_accounts).table, early.table);
+    let after = Wheel::after(0, &result.resulting_accounts);
+    assert_eq!((after.table, after.bettors.arming), (early.table, 0), "the arming fire is noted as come");
     println!("tick, the window open: {} CU", result.compute_units_consumed);
 
     let due = Wheel::betting(0, 9, NOW, &spins);
@@ -1749,7 +1752,7 @@ fn the_tick_waits_for_the_deadline_then_asks_for_one_ball_for_the_round() {
     let spun = (roulette::constants::SPIN_SECS + roulette::constants::RESULT_SECS) as u64;
     assert_eq!(
         ticks_scheduled(),
-        vec![(roulette::utils::round::result_id(&core_key(&table_key(0)), 9), spun * 1_000, 2, 9)],
+        vec![(roulette::utils::round::tick_id(&core_key(&table_key(0)), 9), spun * 1_000, 2, 9)],
         "the result's end, exactly: armed at once, then one fire when the ball has rolled and been on show"
     );
     println!("tick, closing a round of {MAX_BETTORS}: {} CU", result.compute_units_consumed);
@@ -1766,6 +1769,34 @@ fn the_tick_waits_for_the_deadline_then_asks_for_one_ball_for_the_round() {
     assert_eq!(requested(&requests[0]).accounts, vec![(table_key(0), false, true), (pda(&[b"house"]), false, true), (magic_context(), false, true), (magic(), false, false)]);
     let w = Wheel::after(0, &result.resulting_accounts);
     assert_eq!((w.table.phase(), w.table.closed_at), (Phase::Spinning, NOW as u32));
+}
+
+#[test]
+#[ignore = "needs cargo build-sbf"]
+fn a_fire_landing_before_its_deadline_schedules_the_timer_again_for_what_remains() {
+    // The rollup's clock a second behind the scheduler's: the landing fire finds the deadline
+    // ahead, its arming fire long come. It is no dead end: the same task lands again on the
+    // deadline, and notes its own arming fire to come. Nothing else moves; nothing is asked.
+    let table = core_key(&table_key(0));
+    let spins = [Pubkey::new_unique()];
+    let mut landed = Wheel::landed(0, 9);
+    landed.table.deadline = NOW + 1;
+    for (what, w, round) in [("betting", Wheel::betting(0, 9, NOW + 1, &spins), 9), ("the ball on show", landed, 9)] {
+        let ix = tick(0, round);
+        let result = mollusk().process_instruction(&ix, &named(&ix, &w.accounts()));
+        assert_eq!(result.raw_result, Ok(()), "{what}");
+        assert!(calls_to(vrf()).is_empty(), "{what}");
+        assert_eq!(ticks_scheduled(), vec![(roulette::utils::round::tick_id(&table, 9), 1_000, 2, 9)], "{what}: the same task, landing on the deadline");
+        assert!(magic_calls(7).is_empty(), "{what}: nothing cancelled");
+        let after = Wheel::after(0, &result.resulting_accounts);
+        assert_eq!((after.table, after.bettors.arming), (w.table, 1), "{what}: the table untouched, the arming fire to come");
+        println!("tick, {what}, a fire landing a second early: {} CU", result.compute_units_consumed);
+
+        // That task's own arming fire, then its landing: on time, the round moves on.
+        let result = mollusk().process_instruction(&ix, &named(&ix, &Wheel::after(0, &result.resulting_accounts).accounts()));
+        assert_eq!(result.raw_result, Ok(()));
+        assert!(calls_to(magic()).is_empty(), "{what}: the arming fire is only noted");
+    }
 }
 
 #[test]
@@ -1889,7 +1920,7 @@ fn two_players_at_one_table_are_paid_on_one_ball() {
     let spun = roulette::constants::SPIN_SECS + roulette::constants::RESULT_SECS;
     assert_eq!(
         ticks_scheduled(),
-        vec![(roulette::utils::round::result_id(&core_key(&table_key(0)), 4), spun as u64 * 1_000, 2, 4)],
+        vec![(roulette::utils::round::tick_id(&core_key(&table_key(0)), 4), spun as u64 * 1_000, 2, 4)],
         "the closing fire schedules the result's end: the roll and the show from now"
     );
 
@@ -2026,7 +2057,7 @@ fn a_late_answer_moves_the_result_s_end_and_its_task_with_it() {
     let late = NOW + spin + 3;
     let (deadline, ticks, interval, fires, cu) = answer_at(late);
     assert_eq!(deadline, late + result_secs);
-    assert_eq!(ticks, vec![(roulette::utils::round::result_id(&core_key(&table_key(0)), 9), result_secs as u64 * 1_000, 2, 9)]);
+    assert_eq!(ticks, vec![(roulette::utils::round::tick_id(&core_key(&table_key(0)), 9), result_secs as u64 * 1_000, 2, 9)]);
     assert_eq!((interval, fires), (1, 1), "due already: one fire, at once");
     println!("callback_round, one spin, a late answer moving the result: {cu} CU");
 }
@@ -2501,12 +2532,18 @@ fn pay_spin(player: &Player, table_id: u64) -> Instruction {
 /// The house paying `player`'s fixture spin (red 0.1 and 17 at 0.01, its ball landed on `number`)
 /// in round 9 of table 0, whose betting shut `closed` seconds ago.
 fn paid(player: &Player, status: SpinStatus, number: u8, closed: i64) -> mollusk_svm::result::InstructionResult {
+    paid_arming(player, status, number, closed, 0)
+}
+
+/// As [`paid`], with the spin noting its task's arming fire still to come (`arming` 1) or come.
+fn paid_arming(player: &Player, status: SpinStatus, number: u8, closed: i64, arming: u8) -> mollusk_svm::result::InstructionResult {
     let ix = pay_spin(player, 0);
     let mut spin = waiting(player, 0, 9, [0; 32]);
     {
         let s = bytemuck::from_bytes_mut::<Spin>(&mut spin.data[..Spin::SIZE]);
         s.status = status as u64;
         s.number = number;
+        s.arming = arming;
     }
     let mut wheel = Wheel::landed(0, 9);
     wheel.table.closed_at = (NOW - closed) as u32;
@@ -2522,11 +2559,25 @@ fn paid(player: &Player, status: SpinStatus, number: u8, closed: i64) -> mollusk
 fn the_house_pays_a_landed_spin_once_its_ball_has_rolled() {
     let player = Player::new();
     let spin = roulette::constants::SPIN_SECS;
-    // On 17: the straight-up pays 0.36, the red loses.
+    // On 17: the straight-up pays 0.36, the red loses. The task's own at-once fire, the ball still
+    // rolling for the people at the table: noted, nothing paid.
+    let result = paid_arming(&player, SpinStatus::Rolled, 17, spin - 3, 1);
+    assert_eq!(result.raw_result, Ok(()));
+    assert!(calls_to(vault()).is_empty() && calls_to(magic()).is_empty(), "the ball is still rolling");
+    let (s, _, _) = player.spin_after(&result.resulting_accounts);
+    assert_eq!((s.status, s.arming), (SpinStatus::Rolled as u64, 0));
+
+    // The paying fire landing a second early (the rollup's clock behind): no dead end, the same
+    // task lands again when the ball has rolled; nothing is paid yet.
     let result = paid(&player, SpinStatus::Rolled, 17, spin - 1);
     assert_eq!(result.raw_result, Ok(()));
-    assert!(calls_to(vault()).is_empty(), "the ball is still rolling for the people at the table");
-    assert_eq!(player.spin_after(&result.resulting_accounts).0.status, SpinStatus::Rolled as u64);
+    assert!(calls_to(vault()).is_empty());
+    let (_, pays) = publishes_and_pays();
+    assert_eq!(pays.len(), 1);
+    assert_eq!((pays[0].id, pays[0].interval, pays[0].iterations), (roulette::utils::round::pay_id(&core_key(&player.spin), 9), 1_000, 2));
+    let (s, _, _) = player.spin_after(&result.resulting_accounts);
+    assert_eq!((s.status, s.arming), (SpinStatus::Rolled as u64, 1), "its arming fire to come");
+    println!("pay_spin, a fire landing a second early: {} CU", result.compute_units_consumed);
 
     let result = paid(&player, SpinStatus::Rolled, 17, spin);
     assert_eq!(result.raw_result, Ok(()));

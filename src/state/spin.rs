@@ -70,7 +70,10 @@ pub struct Spin {
     pub number:        u8,
     /// Bets in the layout. Only this many of `bets` are meaningful.
     pub count:         u8,
-    pub _pad:          [u8; 2],
+    /// 1 while the at-once fire of the spin's payout task, scheduled to land when the ball has
+    /// rolled, is still to come; 0 once it has (see `PaySpin`). A byte every spin wrote as zero.
+    pub arming:        u8,
+    pub _pad:          [u8; 1],
     /// The table's round this layout joined, whose ball it is paid on; 0 for a spin bought
     /// before tables had rounds, which draws its own ball (`RequestReveal`). Bytes every spin
     /// wrote as zero before, so an older spin reads as one of those. A round lasts fifteen

@@ -56,7 +56,7 @@ impl CallbackRound {
             round::schedule_tick(
                 &publish[0], &[b"house", &[HOUSE_BUMP]], &publish[1], &publish[2], table_account.address(),
                 &round::bettors_key(table_id), &round::seated_key(table_id), round,
-                round::result_id(table_account.address(), round), t.deadline - now,
+                t.deadline - now,
             )?;
         }
 
@@ -103,6 +103,7 @@ impl CallbackRound {
         };
         spin.seed = self.randomness;
         spin.status = SpinStatus::Rolled as u64;
+        spin.arming = if payer.is_some() { round::arms(pay_in) as u8 } else { 0 };
         let user = Pubkey::new_from_array(spin.user);
         // The house pays it by itself, as the ball comes to rest.
         if let Some(payer) = payer {
