@@ -48,18 +48,6 @@ pub const RESULT_SECS: i64 = 5;
 /// never removes someone the table still counts as sitting at it.
 pub const SEATED_IDLE_SECS: i64 = 240;
 
-/// The round's task: fired every `TICK_MS`, at most `TICK_ITERATIONS` times. It closes the
-/// betting at the first fire past the deadline (so up to a second late) and asks the oracle for
-/// the ball, once, then waits for it to land and cancels itself at the first fire after the ball
-/// has been on show. An answer usually lands within a couple of seconds; one that never comes
-/// leaves the round in the air, and nothing asks again. A round outliving the fires waits for a
-/// hand-cranked `Tick`.
-pub const TICK_MS: u64 = 1_000;
-/// A landed spin's payout task: fired every `PAY_MS`, at most `PAY_ATTEMPTS` times. It pays at the
-/// first fire once the ball has rolled its `SPIN_SECS`, and the fires after find the spin paid.
-pub const PAY_MS: u64 = 1_000;
-pub const PAY_ATTEMPTS: u64 = 15;
-pub const TICK_ITERATIONS: u64 = 90;
 
 /// Who the analytics permission names: the program and the vault, which are top-level over the
 /// settles that write the counters, then the analytics readers and the casino floor. `initialize`
@@ -98,11 +86,12 @@ mod tests {
     }
 
     #[test]
-    fn a_round_s_task_outlasts_its_window() {
-        // The betting window, the roll and the result fit in the task's fires, with room for a slow answer.
-        let covered = (TICK_ITERATIONS - 1) * TICK_MS / 1_000;
-        assert!(covered as i64 >= BETTING_SECS + SPIN_SECS + RESULT_SECS + 30);
-        assert!(TICK_MS > 0, "the scheduler refuses an interval of zero");
+    fn a_task_lands_on_its_deadline() {
+        use crate::utils::round::at;
+        assert_eq!(at(BETTING_SECS), (BETTING_SECS as u64 * 1_000, 2), "armed at once, then on the deadline");
+        assert_eq!(at(SPIN_SECS + RESULT_SECS), (11_000, 2));
+        assert_eq!(at(0), (1, 1), "due already: one fire, at once (the scheduler refuses an interval of zero)");
+        assert_eq!(at(-4), (1, 1));
     }
 
     #[test]

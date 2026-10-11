@@ -15,7 +15,9 @@ use crate::state::table::Table;
 /// player is paid whether or not their page is still open.
 ///
 /// Not before the ball has rolled its time from the betting's close, as the people at the table
-/// watch it: a fire before then does nothing, and the task fires again. A spin already collected
+/// watch it: the task's one paying fire lands then, and the arming fire the scheduler makes at once
+/// does nothing (`round::at`). What that fire cannot pay stays uncollected, for the player's own
+/// `RequestCollect`; it is never retried. A spin already collected
 /// (its player collected it themselves) is left as it is. Only a task can run this: a client's
 /// transaction naming a player's ledger is refused by the rollup, and `RequestCollect` is theirs.
 /// Accounts: [house, house_ledger, spin, player_ledger, table, vault_program, analytics]

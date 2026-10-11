@@ -492,10 +492,11 @@ impl Roulette {
         )?)
     }
 
-    /// The table's round running itself: the round's task fires this every second. At the
-    /// deadline it closes the betting and asks the VRF for the ball, once; once the ball has been on show, it opens the next round if anyone is seated
-    /// and stops the wheel if nobody is. Permissionless, so anyone may crank a round whose task has
-    /// run out. `rest` is the table's seated list.
+    /// The table's round running itself, fired by its tasks at its deadlines only: at the betting
+    /// deadline it closes the betting, asks the VRF for the ball, once, and schedules the result's
+    /// end; at the result's end it opens the next round if anyone is seated and stops the wheel if
+    /// nobody is. Permissionless, so anyone may crank a round whose task was lost. `rest` is the
+    /// table's seated list.
     #[instruction(discriminator = 25)]
     pub fn tick<'a>(
         &self,

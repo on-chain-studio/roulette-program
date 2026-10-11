@@ -466,6 +466,7 @@ impl Wheel {
         let mut w = Self::betting(id, round, NOW - 1, spins);
         w.table.phase = Phase::Spinning as u8;
         w.table.deadline = deadline;
+        w.table.closed_at = NOW as u32;
         w
     }
 
@@ -1010,8 +1011,20 @@ struct Task {
 }
 
 /// The tasks scheduled since the last reset: the floor's publishes, then the spins' payouts.
+/// The floor's publishes and the house's payouts scheduled, leaving out the round's own ticks.
 fn publishes_and_pays() -> (Vec<Task>, Vec<Task>) {
-    magic_calls(6).iter().map(|c| scheduled(c)).partition(|t| !(t.program == program() && t.data == 31u64.to_le_bytes()))
+    let (ours, publishes): (Vec<Task>, Vec<Task>) = magic_calls(6).iter().map(|c| scheduled(c)).partition(|t| t.program == program());
+    (publishes, ours.into_iter().filter(|t| t.data == 31u64.to_le_bytes()).collect())
+}
+
+/// The round's own ticks scheduled: (task id, interval, fires, round).
+fn ticks_scheduled() -> Vec<(u64, u64, u64, u64)> {
+    magic_calls(6)
+        .iter()
+        .map(|c| scheduled(c))
+        .filter(|t| t.program == program() && t.data[..8] == 25u64.to_le_bytes())
+        .map(|t| (t.id, t.interval, t.iterations, u64::from_le_bytes(t.data[8..16].try_into().unwrap())))
+        .collect()
 }
 
 fn scheduled(call: &[u8]) -> Task {
@@ -1638,7 +1651,7 @@ fn a_bet_at_a_landed_table_opens_the_next_round_and_schedules_its_tick() {
     let task = scheduled(&schedules[0]);
     let table = core_key(&table_key(0));
     assert_eq!(task.id, roulette::utils::round::tick_id(&table, 42), "one task per table and round");
-    assert_eq!((task.interval, task.iterations), (roulette::constants::TICK_MS, roulette::constants::TICK_ITERATIONS));
+    assert_eq!((task.interval, task.iterations), (roulette::constants::BETTING_SECS as u64 * 1_000, 2), "armed at once, then a fire on the betting deadline");
     assert_eq!(task.program, program());
     let mut data = 25u64.to_le_bytes().to_vec();
     data.extend_from_slice(&42u64.to_le_bytes());
@@ -1733,7 +1746,14 @@ fn the_tick_waits_for_the_deadline_then_asks_for_one_ball_for_the_round() {
     want.extend(spins.iter().map(|k| (*k, false, true)));
     assert_eq!(request.accounts, want, "the table, the house's three, then every spin in the round");
     assert_eq!(request.accounts.len(), 16);
+    let spun = (roulette::constants::SPIN_SECS + roulette::constants::RESULT_SECS) as u64;
+    assert_eq!(
+        ticks_scheduled(),
+        vec![(roulette::utils::round::result_id(&core_key(&table_key(0)), 9), spun * 1_000, 2, 9)],
+        "the result's end, exactly: armed at once, then one fire when the ball has rolled and been on show"
+    );
     println!("tick, closing a round of {MAX_BETTORS}: {} CU", result.compute_units_consumed);
+    assert!(result.compute_units_consumed < 200_000);
 
     // A list left from another round is never asked for; the round still gets its ball, for the
     // people at the table to watch.
@@ -1785,7 +1805,7 @@ fn a_round_that_has_landed_stops_its_tick() {
     showing.table.deadline = NOW + 1;
     assert_eq!(fire(&showing, 9, NOW), (showing.table, vec![]), "the ball still on show: nothing");
     let (t, cancels) = fire(&showing, 9, NOW + 1);
-    assert_eq!((t.round, t.phase(), t.deadline, cancels), (9, Phase::Landed, 0, vec![id(9)]), "nobody seated: the wheel stops");
+    assert_eq!((t.round, t.phase(), t.deadline, cancels), (9, Phase::Landed, 0, vec![]), "nobody seated: the wheel stops, on its task's last fire");
     let moved = Wheel::betting(0, 10, NOW - 1, &[Pubkey::new_unique()]);
     assert_eq!(fire(&moved, 9, NOW), (moved.table, vec![id(9)]), "the table moved on");
     assert_eq!(fire(&moved, 11, NOW), (moved.table, vec![]), "a round still to come");
@@ -1866,6 +1886,12 @@ fn two_players_at_one_table_are_paid_on_one_ball() {
     let requests = calls_to(vrf());
     assert_eq!(requests.len(), 1);
     let request = requested(&requests[0]);
+    let spun = roulette::constants::SPIN_SECS + roulette::constants::RESULT_SECS;
+    assert_eq!(
+        ticks_scheduled(),
+        vec![(roulette::utils::round::result_id(&core_key(&table_key(0)), 4), spun as u64 * 1_000, 2, 4)],
+        "the closing fire schedules the result's end: the roll and the show from now"
+    );
 
     // Too late for a third player, and for Bo again.
     let cy = Player::new();
@@ -1906,7 +1932,7 @@ fn two_players_at_one_table_are_paid_on_one_ball() {
     let ids: Vec<u64> = pays.iter().map(|t| t.id).collect();
     let pay_id = |p: &Player| roulette::utils::round::pay_id(&core_key(&p.spin), 4);
     assert_eq!(ids, vec![pay_id(&ada), pay_id(&bo)]);
-    assert_eq!((pays[0].interval, pays[0].iterations), (roulette::constants::PAY_MS, roulette::constants::PAY_ATTEMPTS));
+    assert_eq!((pays[0].interval, pays[0].iterations), ((roulette::constants::SPIN_SECS as u64 - 2) * 1_000, 2), "one paying fire, when the ball has rolled from the close");
     assert_eq!(pays[0].accounts[2..5], [(ada.spin, false, true), (fixed(casino_core::vault::ledger(&core_key(&ada.user))), false, true), (table_key(0), false, false)]);
 
     // A late second answer for the round is refused whole.
@@ -1914,13 +1940,14 @@ fn two_players_at_one_table_are_paid_on_one_ball() {
     assert_eq!(r.raw_result, core(casino_core::CoreError::WrongStatus));
     // Nobody sat at the table (they bet from wherever they are): once the ball has been on show,
     // the tick stops the wheel.
+    assert!(ticks_scheduled().is_empty(), "an answer in time leaves the result's end where it was");
     let r = run(&mut m, &mut world, &tick(0, 4));
     assert_eq!(r.raw_result, Ok(()));
-    assert!(magic_calls(7).is_empty(), "still on show");
+    assert!(calls_to(magic()).is_empty(), "still on show: the arming fire does nothing");
     m.sysvars.clock.unix_timestamp = next;
     let r = run(&mut m, &mut world, &tick(0, 4));
     assert_eq!(r.raw_result, Ok(()));
-    assert_eq!(magic_calls(7).len(), 1);
+    assert!(calls_to(magic()).is_empty(), "the task's last fire: nothing to cancel, nothing to schedule");
     assert_eq!(Wheel::after(0, &world).table.deadline, 0, "stopped");
 
     // Each collects on their own; Ada's next bet opens round 5.
@@ -1972,6 +1999,36 @@ fn a_spin_that_left_the_round_is_passed_over() {
     let (publishes, pays) = publishes_and_pays();
     assert!(publishes.is_empty(), "nobody watched");
     assert_eq!(pays.len(), 2, "the two that landed are paid");
+}
+
+#[test]
+#[ignore = "needs cargo build-sbf"]
+fn a_late_answer_moves_the_result_s_end_and_its_task_with_it() {
+    let (spin, result_secs) = (roulette::constants::SPIN_SECS, roulette::constants::RESULT_SECS);
+    let answer_at = |now: i64| {
+        let player = Player::new();
+        let mut accounts = Wheel::spinning(0, 9, 0, &[]).accounts().to_vec();
+        accounts.push((player.spin, waiting(&player, 0, 9, [0; 32])));
+        let ix = callback_round(0, 9, landing_on(5), &[player.spin]);
+        let mut m = mollusk();
+        m.sysvars.clock.unix_timestamp = now;
+        let result = m.process_instruction(&ix, &named(&ix, &accounts));
+        assert_eq!(result.raw_result, Ok(()));
+        let (_, pays) = publishes_and_pays();
+        (bytemuck::from_bytes::<Table>(&result.resulting_accounts.iter().find(|(k, _)| *k == table_key(0)).unwrap().1.data[..Table::SIZE]).deadline, ticks_scheduled(), pays[0].interval, pays[0].iterations, result.compute_units_consumed)
+    };
+    // In time: the result's end the closing tick scheduled stands; the payout lands as the ball stops.
+    let (deadline, ticks, interval, fires, _) = answer_at(NOW + 2);
+    assert_eq!((deadline, ticks), (NOW + spin + result_secs, vec![]));
+    assert_eq!((interval, fires), ((spin as u64 - 2) * 1_000, 2));
+    // Late: the ball is on show its full time from now, and the result's task moves to that end;
+    // the payout, already due, is one fire at once.
+    let late = NOW + spin + 3;
+    let (deadline, ticks, interval, fires, cu) = answer_at(late);
+    assert_eq!(deadline, late + result_secs);
+    assert_eq!(ticks, vec![(roulette::utils::round::result_id(&core_key(&table_key(0)), 9), result_secs as u64 * 1_000, 2, 9)]);
+    assert_eq!((interval, fires), (1, 1), "due already: one fire, at once");
+    println!("callback_round, one spin, a late answer moving the result: {cu} CU");
 }
 
 #[test]
@@ -2216,11 +2273,9 @@ fn the_wheel_rolls_on_while_anyone_is_seated_and_stops_when_nobody_is() {
     assert_eq!((w.table.round, w.table.phase(), w.table.deadline, w.table.bettors), (10, Phase::Betting, NOW + roulette::constants::BETTING_SECS, 0));
     assert_eq!((w.table.number, w.table.history), (shown.table.number, shown.table.history), "the last ball stays on show");
     assert_eq!((w.bettors.round, w.bettors.count), (10, 0), "a fresh list");
-    let schedules = magic_calls(6);
-    assert_eq!(schedules.len(), 1);
-    assert_eq!(scheduled(&schedules[0]).id, id(10));
-    let cancels: Vec<u64> = magic_calls(7).iter().map(|c| u64::from_le_bytes(c[4..12].try_into().unwrap())).collect();
-    assert_eq!(cancels, vec![id(9)]);
+    let betting = roulette::constants::BETTING_SECS as u64;
+    assert_eq!(ticks_scheduled(), vec![(id(10), betting * 1_000, 2, 10)], "the next round's task lands on its betting deadline");
+    assert!(magic_calls(7).is_empty(), "this fire is its task's last: nothing to cancel");
     println!("tick, rolling on: {} CU", result.compute_units_consumed);
 
     // Ada sat down and has gone quiet past the idle time: she no longer counts, and the wheel
@@ -2235,8 +2290,7 @@ fn the_wheel_rolls_on_while_anyone_is_seated_and_stops_when_nobody_is() {
     let result = fire([(seated_key(0), Player::no_spin()), (seated_permission(0), no_permission())]);
     assert_eq!(result.raw_result, Ok(()));
     assert_eq!(Wheel::after(0, &result.resulting_accounts).table.deadline, 0);
-    assert!(magic_calls(6).is_empty());
-    assert_eq!(magic_calls(7).len(), 1);
+    assert!(magic_calls(6).is_empty() && magic_calls(7).is_empty());
 
     // A task from before the seated list (one account fewer) stops the wheel too.
     let mut ix = tick(0, 9);

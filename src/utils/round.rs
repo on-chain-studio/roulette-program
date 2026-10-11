@@ -9,7 +9,7 @@ use casino_core::magicblock::{MAGIC_CONTEXT_ID, MAGIC_PROGRAM_ID};
 use casino_core::magicblock::create_ephemeral_account;
 use casino_core::{observe, pda, permission, task, vrf, CoreError};
 
-use crate::constants::{HOUSE, IDENTITY, ORACLE_QUEUE, PAY_ATTEMPTS, PAY_MS, PRIVATE_CASINO, SLOT_HASHES, TICK_ITERATIONS, TICK_MS};
+use crate::constants::{HOUSE, IDENTITY, ORACLE_QUEUE, PRIVATE_CASINO, SLOT_HASHES};
 use crate::state::table::{Bettors, Seated, Table};
 use crate::RouletteInstruction as ix;
 
@@ -18,9 +18,26 @@ pub fn seated_key(table_id: u64) -> Pubkey {
     Pubkey::find_program_address(&[b"seated", &Table::seeds(table_id)], &crate::ID).0
 }
 
-/// The task a round runs under: one per table and round, so a later round's never replaces it.
+/// The task that closes a round's betting: one per table and round, so a later round's never
+/// replaces it.
 pub fn tick_id(table: &Pubkey, round: u64) -> u64 {
     task::id(&[crate::ID.as_ref(), b"tick", table.as_ref(), &round.to_le_bytes()])
+}
+
+/// The task that ends a round's result, once its ball has rolled and been on show: a task of its
+/// own, scheduled by the fire that closed the betting, so no task is ever replaced from inside its
+/// own fire.
+pub fn result_id(table: &Pubkey, round: u64) -> u64 {
+    task::id(&[crate::ID.as_ref(), b"result", table.as_ref(), &round.to_le_bytes()])
+}
+
+/// A task's interval and fires for one fire landing `secs` from now. The scheduler fires a new
+/// task once at once, ignoring its interval, then every interval: so a deadline still ahead is two
+/// fires `secs` apart — the first, at once, finds the deadline ahead and does nothing (it only
+/// arms); the second lands on the deadline. One already due is a single fire, at once. Never a
+/// repeating clock: nothing fires but at a deadline.
+pub fn at(secs: i64) -> (u64, u64) {
+    if secs <= 0 { (1, 1) } else { (secs as u64 * 1_000, 2) }
 }
 
 /// The `Tick` the round's task fires, on the accounts it is scheduled with. Every key is fixed:
@@ -51,9 +68,9 @@ pub fn tick_instruction(table: &Pubkey, bettors: &Pubkey, seated: &Pubkey, round
     }
 }
 
-/// Schedules the round's task. Its first fire comes at once and finds the window open; the fire
-/// after the deadline closes it, and the fires after the ball has landed open the next round or
-/// stop the wheel.
+/// Schedules a `Tick` of `round` under task `id` to land `secs` from now (see [`at`]): at the
+/// betting's close (`tick_id`), and at the result's end (`result_id`), which opens the next round
+/// or stops the wheel.
 #[allow(clippy::too_many_arguments)]
 pub fn schedule_tick(
     house: &AccountInfo,
@@ -64,11 +81,19 @@ pub fn schedule_tick(
     bettors: &Pubkey,
     seated: &Pubkey,
     round: u64,
+    id: u64,
+    secs: i64,
 ) -> ProgramResult {
+    let (interval, fires) = at(secs);
     task::schedule(
         house, house_seeds, magic_context, magic_program,
-        &tick_instruction(table, bettors, seated, round), tick_id(table, round), TICK_MS, TICK_ITERATIONS,
+        &tick_instruction(table, bettors, seated, round), id, interval, fires,
     )
+}
+
+/// `["bettors", id]`.
+pub fn bettors_key(table_id: u64) -> Pubkey {
+    Pubkey::find_program_address(&[b"bettors", &Table::seeds(table_id)], &crate::ID).0
 }
 
 /// A table's accounts, made the first time the table is played and kept: the table (public), its
@@ -176,7 +201,8 @@ impl Payer {
         }
     }
 
-    /// Schedules the task that pays a landed spin.
+    /// Schedules the task that pays a landed spin: one paying fire, `secs` from now, when the ball
+    /// has rolled its time (see [`at`]). What it cannot pay stays uncollected; it never fires again.
     #[allow(clippy::too_many_arguments)]
     pub fn schedule(
         &self,
@@ -188,9 +214,11 @@ impl Payer {
         user: &Pubkey,
         table: &Pubkey,
         round: u64,
+        secs: i64,
     ) -> ProgramResult {
         let pay = self.instruction(spin, &casino_core::vault::ledger(user), table);
-        task::schedule(house, house_seeds, magic_context, magic_program, &pay, pay_id(spin, round), PAY_MS, PAY_ATTEMPTS)
+        let (interval, fires) = at(secs);
+        task::schedule(house, house_seeds, magic_context, magic_program, &pay, pay_id(spin, round), interval, fires)
     }
 }
 

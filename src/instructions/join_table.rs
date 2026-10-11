@@ -95,7 +95,7 @@ pub fn seat(
         let round = t.open(Bettors::load_mut(bettors_account)?, now)?;
         round::schedule_tick(
             house, house_seeds, magic_context, magic_program, table_account.address(), bettors_account.address(),
-            seated_account.address(), round,
+            seated_account.address(), round, round::tick_id(table_account.address(), round), t.deadline - now,
         )?;
     }
     Ok(())

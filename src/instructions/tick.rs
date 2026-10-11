@@ -2,22 +2,26 @@ use borsh::{BorshDeserialize, BorshSerialize};
 use casino_core::chain::*;
 use casino_core::{pda, task, vrf, CoreError};
 
-use crate::constants::{HOUSE, HOUSE_BUMP, IDENTITY, IDENTITY_BUMP};
+use crate::constants::{HOUSE, HOUSE_BUMP, IDENTITY, IDENTITY_BUMP, RESULT_SECS, SPIN_SECS};
 use crate::state::table::{Bettors, Phase, Seated, Table};
 use crate::utils::round;
 
-/// The table's round running itself, fired every second by the round's task. Every move is gated
-/// by the phase and the clock, so an early or a repeated fire does nothing, and it is
-/// permissionless: anyone holding the same accounts may crank a round whose task has run out.
+/// The table's round running itself, fired at its deadlines and nowhere between: at the betting's
+/// close (task `tick_id`) and at the result's end (task `result_id`), each scheduled to land on its
+/// deadline (`round::at`). Every move is gated by the phase and the clock, so the arming fire each
+/// task makes at once, or any early or repeated fire, does nothing; and it is permissionless:
+/// anyone holding the same accounts may crank a round whose task was lost.
 ///
-/// At the first fire past the betting deadline the round closes — no bet joins it from then on —
-/// and the house asks the VRF for the ball, the callback named with the table and every spin in
-/// the round; a round nobody bet in gets its ball all the same, so the people at the table see the
-/// wheel turn. The ball is asked for once: an answer that never comes leaves the round in the air,
-/// waiting, and the tick never asks again. Once the ball has been on show its time
-/// (the table's deadline), the wheel rolls on: the next round opens, with its own task, if anyone
-/// is still seated, and the wheel stops if nobody is. Either way this round's task cancels itself,
-/// as it does once the table has moved on to a later round.
+/// At the betting deadline the round closes — no bet joins it from then on — and the house asks
+/// the VRF for the ball, the callback named with the table and every spin in the round; a round
+/// nobody bet in gets its ball all the same, so the people at the table see the wheel turn. The
+/// same fire schedules the result's end: the ball rolls `SPIN_SECS` from the close and is on show
+/// `RESULT_SECS`. The ball is asked for once: an answer that never comes leaves the round in the
+/// air, waiting, and the tick never asks again; an answer landing late moves the result's end, and
+/// its callback moves the task with it. At the result's end the wheel rolls on: the next round
+/// opens, with its own task landing on its betting deadline, if anyone is still seated, and the
+/// wheel stops if nobody is. A task from before deadlines (a fire every second) is cancelled by its
+/// next fire once the table has moved on, or once the wheel has stopped.
 ///
 /// A task scheduled before the seated list existed names one account fewer; with no list it takes
 /// nobody to be seated, and stops the wheel when its round has landed.
@@ -79,14 +83,18 @@ impl Tick {
                     Some(seated) => Seated::read(seated)?.anyone(now),
                     None => false,
                 };
+                // The fire landing here is its task's last, so there is nothing to cancel.
                 if anyone {
                     let next = t.open(Bettors::load_mut(bettors_account)?, now)?;
                     let seated = seated_account.map(|s| *s.address()).unwrap_or_default();
-                    round::schedule_tick(house, house_seeds, magic_context, magic_program, table_account.address(), bettors_account.address(), &seated, next)?;
+                    round::schedule_tick(
+                        house, house_seeds, magic_context, magic_program, table_account.address(), bettors_account.address(),
+                        &seated, next, round::tick_id(table_account.address(), next), t.deadline - now,
+                    )
                 } else {
                     t.deadline = 0;
+                    Ok(())
                 }
-                stop()
             }
             Phase::Spinning => Ok(()),
             Phase::Betting if now < t.deadline => Ok(()),
@@ -105,6 +113,11 @@ impl Tick {
                     t.round.to_le_bytes().to_vec(),
                     house_seeds,
                     true,
+                )?;
+                let seated = seated_account.map(|s| *s.address()).unwrap_or_default();
+                round::schedule_tick(
+                    house, house_seeds, magic_context, magic_program, table_account.address(), bettors_account.address(),
+                    &seated, t.round, round::result_id(table_account.address(), t.round), SPIN_SECS + RESULT_SECS,
                 )
             }
         }

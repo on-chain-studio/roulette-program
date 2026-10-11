@@ -82,7 +82,11 @@ A table's round runs itself:
 1. **Landed** (phase 0). No round open; the last ball is on show (none, while `round` is 0). The
    next bet at the table opens round `round + 1`: phase Betting, `deadline = now + 15 s`
    (`BETTING_SECS`), the private list reset, and the house schedules the round's task — `Tick`
-   (25) every second (`TICK_MS`), at most 90 times, under a task id per table and round.
+   (25), under a task id per table and round (`round::tick_id`), landing on the deadline.
+   Nothing fires on a clock: every task is scheduled to land on a deadline (`round::at`). The
+   scheduler fires a new task once at once, ignoring its interval, so a task for a deadline `s`
+   seconds ahead is two fires `s` apart — the first only arms (the deadline is ahead: nothing
+   happens), the second lands on it; a deadline already due is one fire, at once.
 2. **Betting** (1). Every bet whose settle lands before `deadline` joins the round (`bettors` counts
    them). From the deadline on a bet is refused, `BettingClosed` (15): the vault unwinds the settle
    with it and nothing is charged — the player bets on the next round once the ball lands. A
@@ -90,13 +94,21 @@ A table's round runs itself:
 3. **Spinning** (2). The first tick at or past the deadline closes the betting and has the house
    ask the VRF once for the round, the callback named with the table, the house's three accounts
    and every spin in the round; `deadline` becomes 0. Nothing asks again: an answer that never
-   comes leaves the round waiting in the air. Bets are refused.
+   comes leaves the round waiting in the air. Bets are refused. The same fire schedules the
+   result's end, `SPIN_SECS + RESULT_SECS` from the close, under a task of its own
+   (`round::result_id`).
 4. The oracle's answer, `CallbackRound` (26), lands the ball: `number`, `seed`, `landed_at`, the
    number on top of `history`, phase Landed. Each spin still waiting in this round at this table
    is `Rolled` on it, its trailer showing the ball and what its layout pays there; for each spin a
    floor station watches, the house schedules the floor's `Publish`. A spin that left the round
-   (closed by the admin) is passed over; a second or late answer is refused whole. The round's
-   tick cancels its own task at its next fire.
+   (closed by the admin) is passed over; a second or late answer is refused whole. Each spin's
+   `PaySpin` is scheduled to land once, when the ball has rolled `SPIN_SECS` from the close. An
+   answer after that pushes the result's end to `RESULT_SECS` from now, and the callback moves the
+   result's task to it (the payout, already due, fires at once).
+5. At the result's end the tick opens the next round, with its task landing on its betting
+   deadline, if anyone is seated, or stops the wheel (`deadline` 0). That fire is its task's last:
+   nothing is cancelled. A task from before deadlines (a fire every second) is cancelled by its
+   next fire once the table has moved on.
 
 `Tick` is permissionless and every move it makes is gated by the phase and the clock: anyone may
 crank a round whose task has run out (`roulette-ops tick`), and a fire that is early, repeated or
@@ -221,12 +233,13 @@ on a fixed player:
 | `request_bet`, 3 bets / 16 bets | 21,282 / 26,986 (the vault's own work not included) |
 | `resolve_bet`, joining the round open, reusing the spin, 3 / 16 bets | 24,484 / 28,267 |
 | `resolve_bet`, joining, 3 bets, a station named | 24,617 |
-| `resolve_bet`, opening a round (scheduling its tick) | 28,464 |
+| `resolve_bet`, opening a round (scheduling its tick) | 33,330 (2026-10-11) |
 | `resolve_bet`, joining, creating the spin, 3 bets | 28,990 |
 | `resolve_bet`, the table's first bet (the table, the list and its permission made, a round opened, the spin made) | 42,282 |
-| `tick`, the window open / closing a round of 12 (the VRF request) | 3,741 / 8,341 |
-| `callback_round`, two spins, one watched | about 18,000 |
-| `callback_round`, 12 spins of 16 bets, unwatched / each watched | 24,452 / 168,692 |
+| `tick`, the window open / closing a round of 12 (the VRF request and the result's task) / rolling on | 8,582 / 17,285 / 12,941 (2026-10-11) |
+| `callback_round`, two spins, one watched | 33,057 (2026-10-11) |
+| `callback_round`, one spin, a late answer moving the result's task | 27,936 (2026-10-11) |
+| `callback_round`, 12 spins of 16 bets, unwatched / each watched | 110,571 / 255,027 (2026-10-11: over 200k, see AUDIT) |
 | `callback_reveal` (a spin from before rounds), unwatched, 2 / 16 bets | 6,042 / 7,039 |
 | `callback_reveal`, watched, scheduling the publish, 2 bets | 17,216 |
 | `resolve_collect`, 2 bets | 10,392–10,517 |
@@ -301,7 +314,7 @@ What the deployed accounts need once this branch is deployed, each signed by the
 
 Tables need nothing: each table's first bet after the deploy makes its wheel and its list, the
 house sponsoring them (rent for 120 + 424 bytes and a permission, once per table), and every round
-costs the house one VRF request and up to a minute and a half of one-second ticks. Keep the
+costs the house one VRF request and four tick fires (two tasks, each arming and landing). Keep the
 house's rollup balance up (`setup --house-fund`).
 
 Spins need nothing: their permissions already name the floor, and the next bet (or

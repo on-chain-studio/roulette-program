@@ -2,7 +2,7 @@ use borsh::{BorshDeserialize, BorshSerialize};
 use casino_core::chain::*;
 use casino_core::{observe, pda, vrf, CoreError};
 
-use crate::constants::{HOUSE, HOUSE_BUMP};
+use crate::constants::{HOUSE, HOUSE_BUMP, RESULT_SECS, SPIN_SECS};
 use crate::instructions::request_collect::payout;
 use crate::state::spin::{Spin, SpinStatus};
 use crate::state::table::{Phase, Table};
@@ -11,8 +11,10 @@ use crate::utils::round;
 /// The VRF oracle's answer for a table's round: 32 bytes of randomness signed by the VRF identity
 /// scoped to this program. The ball lands on the table — its number, its seed, the history — and
 /// on every spin in the round, each priced as the collect will price it; then the house schedules
-/// each spin's payout (`PaySpin`, once the ball has rolled) and the floor's publish of each spin a
-/// station watches.
+/// each spin's payout (`PaySpin`, one fire landing when the ball has rolled its `SPIN_SECS` from
+/// the betting's close) and the floor's publish of each spin a station watches. An answer late
+/// enough to push the result's end past the one the closing tick scheduled moves that task to the
+/// new end, so the wheel rolls on from it.
 ///
 /// One spin can never keep the ball off the others: a spin that is no longer in this round (closed
 /// by the admin since, or anything that is not a spin of this table's round still waiting) is
@@ -46,12 +48,21 @@ impl CallbackRound {
         if t.phase() != Phase::Spinning || t.round != self.round {
             return Err(CoreError::WrongStatus.into());
         }
-        let number = t.land(&self.randomness, unix_timestamp()?);
+        let now = unix_timestamp()?;
+        let number = t.land(&self.randomness, now);
         let (table_id, round) = (t.id, t.round);
+        let rolled = t.closed_at as i64 + SPIN_SECS;
+        if t.deadline > rolled + RESULT_SECS {
+            round::schedule_tick(
+                &publish[0], &[b"house", &[HOUSE_BUMP]], &publish[1], &publish[2], table_account.address(),
+                &round::bettors_key(table_id), &round::seated_key(table_id), round,
+                round::result_id(table_account.address(), round), t.deadline - now,
+            )?;
+        }
 
         let payer = (!spins.is_empty()).then(round::Payer::new);
         for spin_account in spins {
-            self.land(program_id, spin_account, table_account, table_id, round, number, publish, payer.as_ref())?;
+            self.land(program_id, spin_account, table_account, table_id, round, number, publish, payer.as_ref(), rolled - now)?;
         }
         Ok(())
     }
@@ -70,6 +81,7 @@ impl CallbackRound {
         number: u8,
         publish: &[AccountInfo],
         payer: Option<&round::Payer>,
+        pay_in: i64,
     ) -> ProgramResult {
         // Owned by this program and reading as a spin at this layout: only `resolve_bet` writes
         // one, at the player's PDA, so the address needs no search.
@@ -96,7 +108,7 @@ impl CallbackRound {
         if let Some(payer) = payer {
             payer.schedule(
                 &publish[0], &[b"house", &[HOUSE_BUMP]], &publish[1], &publish[2], spin_account.address(), &user,
-                table_account.address(), round,
+                table_account.address(), round, pay_in,
             )?;
         }
 

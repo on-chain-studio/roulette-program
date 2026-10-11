@@ -253,7 +253,7 @@ impl ResolveBet {
                 let round = t.open(b, now)?;
                 round::schedule_tick(
                     house, house_seeds, magic_context, magic_program, table_account.address(), bettors_account.address(),
-                    &round::seated_key(self.table_id), round,
+                    &round::seated_key(self.table_id), round, round::tick_id(table_account.address(), round), t.deadline - now,
                 )?;
             }
             Phase::Betting if now < t.deadline => {}
