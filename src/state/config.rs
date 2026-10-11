@@ -28,6 +28,8 @@ pub struct TableConfig {
     pub max_payout: u64,
     /// `SHOWN_IN_*` bits: which front ends list the table. Not read by the program.
     pub shown_in:   u32,
+    /// Zero on the shelf. In a spin's copy of the terms: the version of the layout `SetLayout`
+    /// last wrote for the round (`Spin::layout_version`).
     pub _pad:       u32,
     /// What this table bets and pays in. All-zero is native SOL.
     pub mint:       [u8; 32],

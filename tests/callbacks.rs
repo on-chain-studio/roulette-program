@@ -3015,3 +3015,245 @@ fn chips_are_refused_once_the_window_shuts_and_a_new_round_starts_fresh() {
     let (s, _, _) = player.spin_after(&result.resulting_accounts);
     assert_eq!((placed(&s), s.generation, s.round, s.stake), (vec![chip], generation + 1, 7, SOL / 100));
 }
+
+// ── SetLayout: the round's layout, whole ───────────────────────────────────────────────────
+
+/// `ResolveSetLayout` (36) for `player` at table 0: layout `bets`, at `version`, the request having
+/// seen `down` staked; signed for by `consenter`.
+fn resolve_set(player: &Player, bets: Vec<PlaceBet>, version: u64, down: u64, consenter: Pubkey) -> Instruction {
+    let mut ix = resolve_bet(player, 0, vec![], true);
+    let args = roulette::instructions::set_layout::ResolveSetLayout {
+        human: core_key(&player.user), table_id: 0, consenter: core_key(&consenter), version, down, bets,
+    };
+    ix.data = [36u64.to_le_bytes().to_vec(), borsh::to_vec(&args).unwrap()].concat();
+    ix
+}
+
+fn staked(bets: &[PlaceBet]) -> u64 {
+    bets.iter().map(|b| b.amount).sum()
+}
+
+fn with_version(mut spin: Account, version: u32) -> Account {
+    let at = Spin::SIZE + 36;
+    spin.data[at..at + 4].copy_from_slice(&version.to_le_bytes());
+    spin
+}
+
+fn version_of(account: &Account) -> u32 {
+    let at = Spin::SIZE + 36;
+    u32::from_le_bytes(account.data[at..at + 4].try_into().unwrap())
+}
+
+/// Settles `ix` over `player`'s `spin` at round 7 of table 0, open until `deadline`.
+fn set_at(ix: &Instruction, player: &Player, spin: Account, deadline: i64, listed: bool) -> mollusk_svm::result::InstructionResult {
+    let spins: Vec<Pubkey> = if listed { vec![player.spin] } else { vec![] };
+    let wheel = Wheel::betting(0, 7, deadline, &spins).accounts();
+    mollusk().process_instruction(ix, &at_wheel(ix, spin, player.full_permission(), books(false), wheel))
+}
+
+fn spin_account_after(player: &Player, result: &mollusk_svm::result::InstructionResult) -> Account {
+    result.resulting_accounts.iter().find(|(k, _)| *k == player.spin).unwrap().1.clone()
+}
+
+#[test]
+#[ignore = "needs cargo build-sbf"]
+fn a_layout_set_whole_moves_only_the_difference_either_way() {
+    let player = Player::new();
+    let first = layout();
+    let before = staked(&first);
+    let five = PlaceBet { kind: STRAIGHT, a: 5, b: 0, amount: SOL / 100 };
+
+    // Up: the layout and one more spot. The books take the difference.
+    let mut more = first.clone();
+    more.push(five);
+    let ix = resolve_set(&player, more.clone(), 1, before, player.session);
+    let result = set_at(&ix, &player, down(&player, 7, &first), NOW + 5, true);
+    assert_eq!(result.raw_result, Ok(()));
+    let (s, _, _) = player.spin_after(&result.resulting_accounts);
+    assert_eq!((placed(&s), s.stake, s.round, s.status), (more.clone(), before + SOL / 100, 7, SpinStatus::Bought as u64));
+    assert_eq!(version_of(&spin_account_after(&player, &result)), 1);
+    assert_eq!(books_after(&result.resulting_accounts).0.lamports_in, SOL / 100, "the chip placed, and only it");
+    let t = player.trailer_after(&result.resulting_accounts).unwrap();
+    assert_eq!((t.stake, t.bet), (before + SOL / 100, s.placed()));
+    assert_eq!(Wheel::after(0, &result.resulting_accounts).bettors.count, 1, "listed once");
+
+    // Down: only the red is kept. Equal: the same stake laid out otherwise.
+    let ix = resolve_set(&player, vec![first[0]], 2, before, player.session);
+    let result = set_at(&ix, &player, with_version(down(&player, 7, &first), 1), NOW + 5, true);
+    assert_eq!(result.raw_result, Ok(()));
+    let (s, _, _) = player.spin_after(&result.resulting_accounts);
+    assert_eq!((placed(&s), s.stake), (vec![first[0]], first[0].amount));
+    let same = vec![PlaceBet { kind: RED_BET, a: 0, b: 0, amount: before }];
+    let ix = resolve_set(&player, same.clone(), 2, before, player.session);
+    let result = set_at(&ix, &player, with_version(down(&player, 7, &first), 1), NOW + 5, true);
+    assert_eq!(result.raw_result, Ok(()));
+    assert_eq!(placed(&player.spin_after(&result.resulting_accounts).0), same, "nothing moved; the layout rearranged");
+
+    // A layout that takes nothing from the player is the player's or the bet's own key's to make.
+    let ix = resolve_set(&player, vec![first[0]], 2, before, Pubkey::new_unique());
+    assert_eq!(set_at(&ix, &player, down(&player, 7, &first), NOW + 5, true).raw_result, core(casino_core::CoreError::Unauthorized));
+    // Chips stacked on one spot merge: two reds are one red of both.
+    let reds = vec![first[0], first[0]];
+    let ix = resolve_set(&player, reds, 1, 0, player.session);
+    let mut collected = down(&player, 6, &first);
+    bytemuck::from_bytes_mut::<Spin>(&mut collected.data[..Spin::SIZE]).status = SpinStatus::Collected as u64;
+    let result = set_at(&ix, &player, collected, NOW + 5, false);
+    assert_eq!(result.raw_result, Ok(()));
+    let (s, _, _) = player.spin_after(&result.resulting_accounts);
+    assert_eq!(placed(&s), vec![PlaceBet { amount: 2 * first[0].amount, ..first[0] }]);
+}
+
+#[test]
+#[ignore = "needs cargo build-sbf"]
+fn an_older_layout_settling_late_is_refused_and_moves_nothing() {
+    let player = Player::new();
+    let first = layout();
+    let before = staked(&first);
+    let v2 = vec![first[0]];
+    // v2 lands first.
+    let ix = resolve_set(&player, v2.clone(), 2, before, player.session);
+    let result = set_at(&ix, &player, down(&player, 7, &first), NOW + 5, true);
+    assert_eq!(result.raw_result, Ok(()));
+    let after_v2 = spin_account_after(&player, &result);
+    // v1, asked for first, settles after: refused — the vault unwinds it — and v2 stands.
+    let ix = resolve_set(&player, first.clone(), 1, before, player.session);
+    assert_eq!(set_at(&ix, &player, after_v2.clone(), NOW + 5, true).raw_result, custom(roulette::error::GameError::StaleLayout as u32));
+    let ix = resolve_set(&player, first.clone(), 2, first[0].amount, player.session);
+    assert_eq!(set_at(&ix, &player, after_v2.clone(), NOW + 5, true).raw_result, custom(roulette::error::GameError::StaleLayout as u32), "the same version again");
+    assert_eq!(placed(bytemuck::from_bytes::<Spin>(&after_v2.data[..Spin::SIZE])), v2);
+    // The spin moved since the request: what it saw down is not what is down.
+    let ix = resolve_set(&player, first.clone(), 3, before, player.session);
+    assert_eq!(set_at(&ix, &player, after_v2, NOW + 5, true).raw_result, custom(roulette::error::GameError::LayoutMoved as u32));
+}
+
+#[test]
+#[ignore = "needs cargo build-sbf"]
+fn an_empty_layout_takes_the_bet_off_the_round_and_a_shut_window_takes_nothing() {
+    let player = Player::new();
+    let first = layout();
+    let before = staked(&first);
+    let ix = resolve_set(&player, vec![], 1, before, player.session);
+    let result = set_at(&ix, &player, down(&player, 7, &first), NOW + 5, true);
+    assert_eq!(result.raw_result, Ok(()));
+    let (s, _, _) = player.spin_after(&result.resulting_accounts);
+    assert_eq!((s.status, s.stake, s.count), (SpinStatus::Collected as u64, 0, 0), "off the felt, free for the next bet");
+    let w = Wheel::after(0, &result.resulting_accounts);
+    assert_eq!((w.bettors.count, w.table.bettors), (0, 0), "out of the round");
+    assert_eq!(player.trailer_after(&result.resulting_accounts).unwrap().status, observe::IDLE);
+    println!("resolve_set_layout, an empty layout: {} CU", result.compute_units_consumed);
+    assert!(result.compute_units_consumed < 200_000);
+    // Nothing down and nothing named: nothing to do.
+    let ix = resolve_set(&player, vec![], 1, 0, player.session);
+    let mut collected = down(&player, 6, &first);
+    bytemuck::from_bytes_mut::<Spin>(&mut collected.data[..Spin::SIZE]).status = SpinStatus::Collected as u64;
+    assert_eq!(set_at(&ix, &player, collected, NOW + 5, false).raw_result, custom(roulette::error::GameError::InvalidBet as u32));
+
+    // The window shut: every layout is refused.
+    for bets in [vec![], first.clone(), vec![first[0]]] {
+        let ix = resolve_set(&player, bets, 1, before, player.session);
+        assert_eq!(set_at(&ix, &player, down(&player, 7, &first), NOW, true).raw_result, custom(roulette::error::GameError::BettingClosed as u32));
+    }
+}
+
+#[test]
+#[ignore = "needs cargo build-sbf"]
+fn a_set_layout_keeps_the_table_s_limits_and_starts_a_new_round_fresh() {
+    let player = Player::new();
+    let all = widest();
+    let fresh = || {
+        let mut s = down(&player, 6, &layout());
+        bytemuck::from_bytes_mut::<Spin>(&mut s.data[..Spin::SIZE]).status = SpinStatus::Collected as u64;
+        with_version(s, 9)
+    };
+    let generation = bytemuck::from_bytes::<Spin>(&fresh().data[..Spin::SIZE]).generation;
+    // Sixteen spots on a collected spin: a new bet, one generation on, at this layout's version.
+    let ix = resolve_set(&player, all.clone(), 1, 0, player.session);
+    let result = set_at(&ix, &player, fresh(), NOW + 5, false);
+    assert_eq!(result.raw_result, Ok(()));
+    let (s, _, _) = player.spin_after(&result.resulting_accounts);
+    assert_eq!((placed(&s), s.generation, s.round), (all.clone(), generation + 1, 7));
+    assert_eq!(version_of(&spin_account_after(&player, &result)), 1, "a new round's versions start afresh");
+    assert_eq!(Wheel::after(0, &result.resulting_accounts).bettors.count, 1, "joins the round");
+    println!("resolve_set_layout, 16 spots: {} CU", result.compute_units_consumed);
+    assert!(result.compute_units_consumed < 200_000);
+    // Seventeen spots, or a spot past its limit: refused.
+    let mut seventeen = all.clone();
+    seventeen.push(PlaceBet { kind: STRAIGHT, a: 20, b: 0, amount: SOL / 100 });
+    let ix = resolve_set(&player, seventeen, 1, 0, player.session);
+    assert_eq!(set_at(&ix, &player, fresh(), NOW + 5, false).raw_result, custom(roulette::error::GameError::InvalidBet as u32));
+    let ix = resolve_set(&player, vec![PlaceBet { kind: RED_BET, a: 0, b: 0, amount: SOL }], 1, 0, player.session);
+    assert_eq!(set_at(&ix, &player, fresh(), NOW + 5, false).raw_result, custom(roulette::error::GameError::BetOutOfLimits as u32));
+    // A bet waiting for an earlier round's ball takes no layout for this one.
+    let ix = resolve_set(&player, all, 1, staked(&layout()), player.session);
+    assert_eq!(set_at(&ix, &player, down(&player, 6, &layout()), NOW + 5, false).raw_result, core(casino_core::CoreError::AlreadyInitialized));
+}
+
+/// `SetLayout` (35) by `player`'s session key over `spin` at round 7 of table 0 (open until
+/// `deadline`): the movements of the receipt it asked the vault for — (amount, from, to) — or why
+/// it was refused.
+fn set_request(player: &Player, bets: Vec<PlaceBet>, version: u64, spin: Account, deadline: i64) -> Result<Vec<(u64, u8, u8)>, InstructionError> {
+    let args = roulette::instructions::set_layout::SetLayout { table_id: 0, version, bets };
+    let ix = Instruction::new_with_bytes(
+        program(),
+        &[35u64.to_le_bytes().to_vec(), borsh::to_vec(&args).unwrap()].concat(),
+        vec![
+            AccountMeta::new_readonly(player.session, true),
+            AccountMeta::new_readonly(player.user, false),
+            AccountMeta::new_readonly(pda(&[b"config"]), false),
+            AccountMeta::new(pda(&[b"house"]), false),
+            AccountMeta::new(fixed(casino_core::receipt::address(&roulette::ID, &core_key(&player.session))), false),
+            AccountMeta::new(fixed(casino_core::magicblock::EPHEMERAL_VAULT_ID), false),
+            AccountMeta::new_readonly(magic(), false),
+            AccountMeta::new_readonly(vault(), false),
+            AccountMeta::new(fixed(casino_core::vault::ledger(&core_key(&pda(&[b"house"])))), false),
+            AccountMeta::new(magic_context(), false),
+            AccountMeta::new_readonly(player.spin, false),
+            AccountMeta::new_readonly(table_key(0), false),
+        ],
+    );
+    let wheel = Wheel::betting(0, 7, deadline, &[player.spin]);
+    let mut known = vec![(pda(&[b"config"]), shelf()), (player.spin, spin), (vault(), builtin(vault(), "fake_vault"))];
+    known.extend(wheel.accounts());
+    let result = mollusk().process_instruction(&ix, &named(&ix, &known));
+    result.raw_result?;
+    println!("set_layout, {} bets: {} CU", args_len(&ix), result.compute_units_consumed);
+    assert!(result.compute_units_consumed < 200_000);
+    let calls = calls_to(vault());
+    assert_eq!(calls.len(), 1, "one receipt");
+    let d = &calls[0];
+    let n = u32::from_le_bytes(d[8..12].try_into().unwrap()) as usize;
+    Ok((0..n).map(|i| {
+        let at = 12 + i * 42 + 32;
+        (u64::from_le_bytes(d[at..at + 8].try_into().unwrap()), d[at + 8], d[at + 9])
+    }).collect())
+}
+
+fn args_len(ix: &Instruction) -> u32 {
+    u32::from_le_bytes(ix.data[24..28].try_into().unwrap())
+}
+
+#[test]
+#[ignore = "needs cargo build-sbf"]
+fn a_set_layout_asks_for_one_receipt_for_the_difference() {
+    let wide = Player::new();
+    assert!(set_request(&wide, widest(), 1, down(&wide, 7, &widest()[..15]), NOW + 5).is_ok());
+    let player = Player::new();
+    let first = layout();
+    let before = staked(&first);
+    let five = PlaceBet { kind: STRAIGHT, a: 5, b: 0, amount: SOL / 100 };
+    let mut more = first.clone();
+    more.push(five);
+    let none = || Account { lamports: 0, data: vec![], owner: magic(), executable: false, rent_epoch: 0 };
+    // No spin yet: the whole layout, player → house.
+    assert_eq!(set_request(&player, first.clone(), 1, none(), NOW + 5), Ok(vec![(before, 0, 1)]));
+    // This round's bet down: up, down, or the same — nothing moves, the callback still runs.
+    assert_eq!(set_request(&player, more, 1, down(&player, 7, &first), NOW + 5), Ok(vec![(SOL / 100, 0, 1)]));
+    assert_eq!(set_request(&player, vec![first[0]], 1, down(&player, 7, &first), NOW + 5), Ok(vec![(before - first[0].amount, 1, 0)]));
+    assert_eq!(set_request(&player, vec![], 1, down(&player, 7, &first), NOW + 5), Ok(vec![(before, 1, 0)]), "all of it back");
+    let same = vec![PlaceBet { kind: RED_BET, a: 0, b: 0, amount: before }];
+    assert_eq!(set_request(&player, same, 1, down(&player, 7, &first), NOW + 5), Ok(vec![]));
+    // Refused before any receipt: an old version, nothing to do, a bet waiting for an earlier ball.
+    assert_eq!(set_request(&player, first.clone(), 2, with_version(down(&player, 7, &first), 2), NOW + 5), custom(roulette::error::GameError::StaleLayout as u32).map(|_| vec![]));
+    assert_eq!(set_request(&player, vec![], 1, none(), NOW + 5), custom(roulette::error::GameError::InvalidBet as u32).map(|_| vec![]));
+    assert_eq!(set_request(&player, first, 1, down(&player, 6, &layout()), NOW + 5), core(casino_core::CoreError::AlreadyInitialized).map(|_| vec![]));
+}

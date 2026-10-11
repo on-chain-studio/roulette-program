@@ -220,6 +220,9 @@ fn the_wire_discriminators_never_move() {
     assert_eq!(ix::SEAT_PLAYER, 32);
     assert_eq!(ix::UNSEAT_PLAYER, 33);
     assert_eq!(ix::REFRESH_PLAYER, 34);
+    // "My layout for this round is X", and its settle.
+    assert_eq!(ix::SET_LAYOUT, 35);
+    assert_eq!(ix::RESOLVE_SET_LAYOUT, 36);
 }
 
 #[test]

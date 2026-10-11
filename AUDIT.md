@@ -259,6 +259,18 @@ retried.
   (`AlreadyInitialized`), and that no path merges after the window shuts (`join` refuses first).
   Measured: adding the 16th spot to 15, 30,184 CU; adding 2 chips to 3 bets, 28,788.
 
+- `SetLayout` (35) / `ResolveSetLayout` (36) (owner decision, same day): the player names the
+  round's whole layout; one receipt moves the difference either way, or nothing. The settle is
+  `resolve_bet`'s, generalised (`resolve_bet::place`): it refuses a version no newer than the
+  spin's (`StaleLayout` 18, stored in the spin's terms copy `_pad`, zero for every new bet), a spin
+  whose stake moved since the request (`LayoutMoved` 19, the request's `down` rides the receipt),
+  a shut window, and anything off the table's limits — each unwinding the settle. To check: that
+  a refund (house → player) cannot be asked by anyone but the player or the bet's consenter (the
+  vault proves consent only for a debit — both the request and the settle check the key when the
+  layout stakes no more); that the empty layout's take-off matches a full pull-back; that the
+  books move by the signed difference. Measured: request 16 spots 35.6k CU, empty 22.5k; settle
+  16 spots 30.4k, empty 19.2k.
+
 **Parked.** An unanswered request leaves the round waiting in the air (bets refused, the wheel
 held) and a pre-round spin `Requested`, until a separate fix decides what a stuck round needs.
 

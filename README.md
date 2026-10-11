@@ -76,6 +76,26 @@ this one. With the ball down there is nothing left to decide, so collecting is p
 abandoned spin can be paid out by anyone, to its player. A collected spin bets into whatever round
 is open next.
 
+**`SetLayout` (35): "my layout for this round is X".** The browser's one betting instruction.
+Data (borsh, after the u64 discriminator): `table_id u64, version u64, bets Vec<PlaceBet>` (a u32
+count, then `kind u8, a u8, b u8, amount u64` each; may be empty). Accounts: `[wallet (signer:
+the player's wallet or session key), user, config, house (w), receipt (w), ephemeral_vault (w),
+magic_program, vault_program, house_ledger (w), magic_context (w), spin, table]` — the spin and the
+table read only; the spin may not exist yet. It reads what is down this round (the spin `Bought`
+at this table's open round; otherwise 0, a collected spin starting a new bet) and makes one
+receipt for the difference: player → house if X stakes more, house → player if less, no
+movement if the same (the callback still runs). X is checked whole (spots merged, the table's
+limits, 16 spots). Its settle, `ResolveSetLayout` (36), on `ResolveBet`'s accounts (the station
+and seated list trailing as there) with args `human, table_id, consenter, version, down, bets`,
+writes X — the spin's layout, stake, version, trailer and the floor's view, listing the spin in
+the round if new to it, refreshing the seat as a bet does — and refuses, so the vault unwinds and
+nothing moves: the window shut (`BettingClosed` 15); `version` not above the one the spin holds
+for this round (`StaleLayout` 18 — the version lives in the spin's copy of the terms, `_pad`,
+which a new bet starts at 0); the bet changed since the request (`LayoutMoved` 19). An empty X
+takes the bet off the round whole, its stake back, as a full pull-back did. A layout taking
+nothing from the player is the player's or the bet's own key's to set. `RequestBet` and
+`RequestPullBack` still work for older clients.
+
 **Placing a chip is the bet.** While the round's betting is open, a `RequestBet` on a spin that
 already holds this round's bet (Bought, same table and round) adds its chips to that layout: the
 receipt charges only the new chips, player → house, and the settle merges them — a chip on a spot

@@ -23,6 +23,12 @@ pub enum GameError {
     TableFull          = 16,
     /// A spin at a table's round is paid on the table's ball; it cannot draw one of its own.
     TableSpin          = 17,
+    /// A `SetLayout` no newer than the layout the spin already holds for the round: an older
+    /// request settling late. Refused, so its receipt moves nothing.
+    StaleLayout        = 18,
+    /// The spin's bet changed between a `SetLayout`'s request and its settle, so the difference the
+    /// receipt moved is not this layout's. Refused, so it moves nothing.
+    LayoutMoved        = 19,
 }
 
 impl From<GameError> for ProgramError {

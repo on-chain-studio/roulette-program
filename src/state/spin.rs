@@ -221,6 +221,22 @@ impl Spin {
         }
     }
 
+    /// The version of the layout `SetLayout` last wrote for this bet's round: the copy of the
+    /// terms' unused `_pad`, which the shelf writes as zero — so a new bet starts at 0.
+    pub fn layout_version(account: &AccountInfo) -> Result<u32, ProgramError> {
+        Ok(Self::terms(account)?._pad)
+    }
+
+    pub fn set_layout_version(account: &AccountInfo, version: u32) -> ProgramResult {
+        if account.data_len() < Self::WITH_TERMS {
+            return Err(ProgramError::AccountDataTooSmall);
+        }
+        let mut data = account.try_borrow_mut_data()?;
+        let at = Self::SIZE + core::mem::offset_of!(TableConfig, _pad);
+        data[at..at + 4].copy_from_slice(&version.to_le_bytes());
+        Ok(())
+    }
+
     pub fn write_terms(account: &AccountInfo, terms: &TableConfig) -> ProgramResult {
         if account.data_len() < Self::WITH_TERMS {
             return Err(ProgramError::AccountDataTooSmall);

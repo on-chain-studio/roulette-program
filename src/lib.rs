@@ -57,6 +57,7 @@ pub mod instructions {
     pub mod leave_table;
     pub mod request_pull_back;
     pub mod resolve_pull_back;
+    pub mod set_layout;
     pub mod pay_spin;
     pub mod seat_player;
     pub mod unseat_player;
@@ -692,5 +693,65 @@ impl Roulette {
         args: refresh_player::RefreshPlayer,
     ) -> Result<()> {
         Ok(args.process(floor_house.info.as_view(), seated.info.as_view())?)
+    }
+
+    /// "My layout for this round is `bets`": one receipt for the difference from what is down
+    /// (either way, or none), settled by `resolve_set_layout`. `version` orders a player's layouts
+    /// in a round. Accounts: the player's wallet or session key, then as `request_bet`, then the
+    /// spin and the table (read).
+    #[instruction(discriminator = 35)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn set_layout<'a>(
+        &self,
+        wallet: &Signer<'a>,
+        user: &Account<'a>,
+        config: &Account<'a>,
+        house: &mut Account<'a>,
+        receipt: &mut Account<'a>,
+        ephemeral_vault: &mut Account<'a>,
+        magic_program: &Account<'a>,
+        vault_program: &Account<'a>,
+        house_ledger: &mut Account<'a>,
+        magic_context: &mut Account<'a>,
+        spin: &Account<'a>,
+        table: &Account<'a>,
+        args: set_layout::SetLayout,
+    ) -> Result<()> {
+        Ok(args.process(
+            wallet.info.as_view(), user.info.as_view(), config.info.as_view(), house.info.as_view(), receipt.info.as_view(),
+            ephemeral_vault.info.as_view(), magic_program.info.as_view(), vault_program.info.as_view(),
+            house_ledger.info.as_view(), magic_context.info.as_view(), spin.info.as_view(), table.info.as_view(),
+        )?)
+    }
+
+    /// The vault's settle callback for a `set_layout`: on `resolve_bet`'s accounts, `rest` as there.
+    #[instruction(discriminator = 36)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn resolve_set_layout<'a>(
+        &self,
+        receipt: &Account<'a>,
+        vault_authority: &Account<'a>,
+        config: &Account<'a>,
+        house: &mut Account<'a>,
+        spin: &mut Account<'a>,
+        ephemeral_vault: &mut Account<'a>,
+        magic_program: &Account<'a>,
+        analytics: &mut Account<'a>,
+        spin_permission: &mut Account<'a>,
+        permission_program: &Account<'a>,
+        table: &mut Account<'a>,
+        bettors: &mut Account<'a>,
+        bettors_permission: &mut Account<'a>,
+        magic_context: &mut Account<'a>,
+        rest: &Remaining<'a>,
+        args: set_layout::ResolveSetLayout,
+    ) -> Result<()> {
+        Ok(args.process(
+            receipt.info.as_view(), vault_authority.info.as_view(), config.info.as_view(), house.info.as_view(), spin.info.as_view(),
+            ephemeral_vault.info.as_view(), magic_program.info.as_view(), analytics.info.as_view(),
+            spin_permission.info.as_view(), permission_program.info.as_view(),
+            table.info.as_view(), bettors.info.as_view(), bettors_permission.info.as_view(), magic_context.info.as_view(),
+            &rest.iter().map(|account| *account.as_view()).collect::<Vec<_>>(),
+        )?)
     }
 }
