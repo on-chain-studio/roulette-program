@@ -89,8 +89,8 @@ A table's round runs itself:
    thirteenth player is refused, `TableFull` (16), and plays the next round.
 3. **Spinning** (2). The first tick at or past the deadline closes the betting and has the house
    ask the VRF once for the round, the callback named with the table, the house's three accounts
-   and every spin in the round; `deadline` becomes `now + 10 s` (`SPIN_TIMEOUT_SECS`), when a tick
-   asks again if the ball has not landed. Bets are refused.
+   and every spin in the round; `deadline` becomes 0. Nothing asks again: an answer that never
+   comes leaves the round waiting in the air. Bets are refused.
 4. The oracle's answer, `CallbackRound` (26), lands the ball: `number`, `seed`, `landed_at`, the
    number on top of `history`, phase Landed. Each spin still waiting in this round at this table
    is `Rolled` on it, its trailer showing the ball and what its layout pays there; for each spin a
@@ -121,7 +121,7 @@ The table, by offset (little-endian; 120 bytes):
 | 8 | `version` u64 | 1 |
 | 16 | `id` u64 | the table's index on the shelf |
 | 24 | `round` u64 | the round open, or the last landed; 0 before the first |
-| 32 | `deadline` i64 | unix s. Betting: bets close; Spinning: the oracle is asked again; Landed: 0 |
+| 32 | `deadline` i64 | unix s. Betting: bets close; Spinning: 0; Landed: the next round opens, 0 once stopped |
 | 40 | `landed_at` i64 | unix s the last ball landed; 0 before the first |
 | 48 | `phase` u8 | 0 Landed, 1 Betting, 2 Spinning |
 | 49 | `number` u8 | the last ball; 255 before the first |

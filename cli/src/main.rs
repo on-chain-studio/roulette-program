@@ -466,7 +466,7 @@ async fn main() -> Result<()> {
                 Phase::Landed if t.round == 0 => "no round yet".to_string(),
                 Phase::Landed => format!("round {} landed {}s ago; the next bet opens round {}", t.round, now - t.landed_at, t.round + 1),
                 Phase::Betting => format!("round {} taking bets for {}s more", t.round, t.deadline - now),
-                Phase::Spinning => format!("round {}: the ball is in the air (asked again in {}s)", t.round, t.deadline - now),
+                Phase::Spinning => format!("round {}: the ball is in the air, {}s since the betting closed", t.round, now - t.closed_at as i64),
             };
             println!("table {id}  {}", table_of(id));
             println!("  {phase}, {} players in it", t.bettors);

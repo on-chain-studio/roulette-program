@@ -7,9 +7,9 @@ use crate::state::spin::{Spin, SpinStatus};
 
 /// Asks the VRF for the ball of a spin bought before tables had rounds (`round` 0): what such a
 /// spin, left unrevealed across the upgrade, is finished by. A spin in a table's round is paid on
-/// the table's ball, and is refused here. Permissionless and retryable (from `Bought` *or*
-/// `Requested`), so a dropped oracle callback cannot strand a paid bet — anyone may re-fire it,
-/// and the house pays either way.
+/// the table's ball, and is refused here. Permissionless, and asked once: only a `Bought` spin may
+/// ask, and a second ask finds it `Requested` and is refused. An answer that never comes leaves the
+/// spin waiting.
 ///
 /// When a casino floor station watches this bet, the callback is also handed the house, the Magic
 /// context and the Magic program, which is what it needs to schedule the floor's publish.
@@ -45,7 +45,7 @@ impl RequestReveal {
             if spin.round != 0 {
                 return Err(GameError::TableSpin.into());
             }
-            if spin.status != SpinStatus::Bought as u64 && spin.status != SpinStatus::Requested as u64 {
+            if spin.status != SpinStatus::Bought as u64 {
                 return Err(CoreError::WrongStatus.into());
             }
             spin.status = SpinStatus::Requested as u64;

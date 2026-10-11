@@ -111,8 +111,8 @@ Every bet at a table now joins the table's round and is paid on the round's one 
   (The seed is the VRF's and unpredictable anyway; the window rule is what makes it one ball for
   everyone rather than a ball some bets could follow.)
 - **One ball per round.** The callback lands only on a table Spinning in the round it names
-  (`round` rides the request), so a second answer — the first request's, after the tick asked
-  again — finds the round landed and is refused whole; a spin lands only if it is a spin of this
+  (`round` rides the request), so a second or late answer finds the round landed and is refused
+  whole; a spin lands only if it is a spin of this
   program, at this table, Bought, in this round (`Spin::round`). The list names each spin once.
 - **One spin cannot keep the ball off the others.** Anything in the callback's list that is not a
   spin waiting in this round — closed by the admin since it was listed, bought again into a later
@@ -120,12 +120,10 @@ Every bet at a table now joins the table's round and is paid on the round's one 
   (`a_spin_that_left_the_round_is_passed_over`). A pricing overflow, which the table's limits make
   unreachable, leaves that one spin Bought for the admin. What cannot be caught is a failing CPI: a
   watched spin's publish schedule failing (the house unable to pay on the rollup) fails the round's
-  callback, and the tick asks again every ten seconds until the house is funded — as the single
-  spin's publish could before.
+  callback, and the round waits in the air — nothing asks again (see **Pending re-audit**).
 - **Who makes the house pay.** The first bet of a round schedules one task (90 one-second fires
   at most, cancelled by its own next fire once the ball lands) and the round costs one VRF
-  request, re-asked only after `SPIN_TIMEOUT_SECS` of silence; each round is opened by a settled
-  stake. `Tick` is permissionless but gated by the phase and the clock: it can ask the VRF only at
+  request, asked once; each round is opened by a settled stake. `Tick` is permissionless but gated by the phase and the clock: it can ask the VRF only at
   a deadline the program set, so cranking it costs the house nothing a round would not. The
   table's first bet makes the table, its list and the list's permission (once per table, kept).
 - **The task's accounts are the program's, not the bettor's.** The round's task is scheduled from
@@ -200,21 +198,39 @@ after `dde26d0` (constant covers, set-bit worst case, one sort instead of a scan
 16-bet layout costs 26,962 CU in `request_bet` and 20,809 CU in `resolve_bet`, down from 34,624
 and 28,471, most of what is left being PDA searches and the CPIs.
 
-### `request_reveal` is permissionless and retryable — kept, cost unmeasured
+### `request_reveal` is permissionless and asked once — kept
 
-Anyone may ask for the ball on a `Bought` or `Requested` spin, so a dropped oracle callback can
-never strand a paid bet; the house pays the request. Answers are bound to the generation, so
-re-fires for one bet are harmless to the player: the first answer lands, the rest find the spin
-`Rolled`. What a re-fire costs the house is whatever the VRF program charges its payer per
-request, which we have not measured on the TEE; if it is not zero, a griefer could spend the
-house's lamports (not its ledger float) by re-firing. slots shares the design. Worth measuring,
-and if needed a few slots' wait between re-fires.
+Anyone may ask for the ball on a `Bought` spin from before rounds; the house pays the request. The
+ask moves it to `Requested`, and a second ask is refused (`WrongStatus`), so nobody can spend the
+house's lamports re-asking. Answers are bound to the generation: a late answer to an earlier bet is
+refused. An answer that never comes leaves the spin `Requested` (see **Pending re-audit**).
 
 ### Permissionless collect — kept
 
 `request_collect` names the spin's own player as the receipt's owner and the payout is priced from
 the spin alone (`request_collect::payout`, also what `resolve_collect` books), so whoever sends it,
 the player is paid exactly what the layout won, once.
+
+---
+
+## Pending re-audit (2026-10-11)
+
+Owner decision: every action happens once; a failure stays visible, in its state, and is never
+retried.
+
+**What changed.**
+- `Tick` asks the VRF for a round's ball once, at the betting's close, and never again: the
+  Spinning arm does nothing, `SPIN_TIMEOUT_SECS` is gone, and `Table::close` sets `deadline` to 0.
+  A hand-cranked tick in Spinning does nothing either.
+- `RequestReveal` asks only from `Bought`; from `Requested` it is refused (`WrongStatus`).
+- `roulette-ops` cranks a stuck round only while it is Betting, and waits on a leftover spin
+  already `Requested` instead of asking again.
+
+**Parked.** An unanswered request leaves the round waiting in the air (bets refused, the wheel
+held) and a pre-round spin `Requested`, until a separate fix decides what a stuck round needs.
+
+**To check.** That no path asks the oracle twice for one round or one spin; that a round left
+Spinning holds no player's stake beyond what the collect paths already cover.
 
 ---
 

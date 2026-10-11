@@ -48,14 +48,12 @@ pub const RESULT_SECS: i64 = 5;
 /// never removes someone the table still counts as sitting at it.
 pub const SEATED_IDLE_SECS: i64 = 240;
 
-/// How long the ball may stay in the air before the oracle is asked again. An answer usually
-/// lands within a couple of seconds.
-pub const SPIN_TIMEOUT_SECS: i64 = 10;
-
 /// The round's task: fired every `TICK_MS`, at most `TICK_ITERATIONS` times. It closes the
-/// betting at the first fire past the deadline (so up to a second late), asks the oracle again
-/// while the ball does not land, and cancels itself at the first fire after it has. Ninety fires
-/// cover the window and seven more asks; a round outliving them waits for a hand-cranked `Tick`.
+/// betting at the first fire past the deadline (so up to a second late) and asks the oracle for
+/// the ball, once, then waits for it to land and cancels itself at the first fire after the ball
+/// has been on show. An answer usually lands within a couple of seconds; one that never comes
+/// leaves the round in the air, and nothing asks again. A round outliving the fires waits for a
+/// hand-cranked `Tick`.
 pub const TICK_MS: u64 = 1_000;
 /// A landed spin's payout task: fired every `PAY_MS`, at most `PAY_ATTEMPTS` times. It pays at the
 /// first fire once the ball has rolled its `SPIN_SECS`, and the fires after find the spin paid.
@@ -101,9 +99,9 @@ mod tests {
 
     #[test]
     fn a_round_s_task_outlasts_its_window() {
-        // The betting window and at least a few re-asks of the oracle fit in the task's fires.
+        // The betting window, the roll and the result fit in the task's fires, with room for a slow answer.
         let covered = (TICK_ITERATIONS - 1) * TICK_MS / 1_000;
-        assert!(covered as i64 >= BETTING_SECS + 3 * SPIN_TIMEOUT_SECS);
+        assert!(covered as i64 >= BETTING_SECS + SPIN_SECS + RESULT_SECS + 30);
         assert!(TICK_MS > 0, "the scheduler refuses an interval of zero");
     }
 

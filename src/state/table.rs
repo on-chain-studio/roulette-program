@@ -35,8 +35,8 @@ pub enum Phase {
     Landed   = 0,
     /// The round is open until `deadline`: every bet at the table joins it.
     Betting  = 1,
-    /// The betting has closed and the ball is in the air: the VRF has been asked, and is asked
-    /// again at `deadline` if it has not answered. Bets are refused until it lands.
+    /// The betting has closed and the ball is in the air: the VRF has been asked, once, and the
+    /// round waits for its answer. Bets are refused until it lands.
     Spinning = 2,
 }
 
@@ -55,7 +55,7 @@ pub struct Table {
     pub id:            u64,
     /// The round open, or the last one landed; 0 before the first. Counts from 1.
     pub round:         u64,
-    /// Unix seconds. Betting: when the window shuts. Spinning: when the oracle is asked again.
+    /// Unix seconds. Betting: when the window shuts. Spinning: 0, the round waits for the oracle.
     /// Landed: when the next round opens, or 0 once the wheel has stopped.
     pub deadline:      i64,
     /// Unix seconds at which the last ball landed; 0 before the first.
@@ -155,12 +155,11 @@ impl Table {
         Ok(self.round)
     }
 
-    /// Shuts the betting at `now` and puts the ball in the air; the oracle is asked again at
-    /// `retry` if it has not answered.
-    pub fn close(&mut self, now: i64, retry: i64) {
+    /// Shuts the betting at `now` and puts the ball in the air, to wait for the oracle.
+    pub fn close(&mut self, now: i64) {
         self.phase = Phase::Spinning as u8;
         self.closed_at = u32::try_from(now).unwrap_or(u32::MAX);
-        self.deadline = retry;
+        self.deadline = 0;
     }
 
     /// The table, if the account holds one of this program's.
@@ -364,11 +363,11 @@ mod tests {
     #[test]
     fn the_next_round_waits_for_the_ball_to_roll_and_show() {
         let mut t = Table::new(1);
-        t.close(1_000, 1_010);
-        assert_eq!((t.phase(), t.closed_at, t.deadline), (Phase::Spinning, 1_000, 1_010));
+        t.close(1_000);
+        assert_eq!((t.phase(), t.closed_at, t.deadline), (Phase::Spinning, 1_000, 0));
         t.land(&[1; 32], 1_002);
         assert_eq!(t.deadline, 1_000 + SPIN_SECS + RESULT_SECS, "a quick answer: the roll, then the result");
-        t.close(2_000, 2_010);
+        t.close(2_000);
         t.land(&[1; 32], 2_009);
         assert_eq!(t.deadline, 2_009 + RESULT_SECS, "a slow answer is still on show for the full time");
         assert!(!t.stopped(2_009) && t.stopped(2_009 + RESULT_SECS), "overdue counts as stopped");

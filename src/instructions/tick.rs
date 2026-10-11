@@ -2,7 +2,7 @@ use borsh::{BorshDeserialize, BorshSerialize};
 use casino_core::chain::*;
 use casino_core::{pda, task, vrf, CoreError};
 
-use crate::constants::{HOUSE, HOUSE_BUMP, IDENTITY, IDENTITY_BUMP, SPIN_TIMEOUT_SECS};
+use crate::constants::{HOUSE, HOUSE_BUMP, IDENTITY, IDENTITY_BUMP};
 use crate::state::table::{Bettors, Phase, Seated, Table};
 use crate::utils::round;
 
@@ -13,8 +13,8 @@ use crate::utils::round;
 /// At the first fire past the betting deadline the round closes — no bet joins it from then on —
 /// and the house asks the VRF for the ball, the callback named with the table and every spin in
 /// the round; a round nobody bet in gets its ball all the same, so the people at the table see the
-/// wheel turn. If the ball has not landed `SPIN_TIMEOUT_SECS` later, it asks again; a late first
-/// answer then finds the round landed and is refused. Once the ball has been on show its time
+/// wheel turn. The ball is asked for once: an answer that never comes leaves the round in the air,
+/// waiting, and the tick never asks again. Once the ball has been on show its time
 /// (the table's deadline), the wheel rolls on: the next round opens, with its own task, if anyone
 /// is still seated, and the wheel stops if nobody is. Either way this round's task cancels itself,
 /// as it does once the table has moved on to a later round.
@@ -88,16 +88,12 @@ impl Tick {
                 }
                 stop()
             }
-            Phase::Betting | Phase::Spinning if now < t.deadline => Ok(()),
-            phase => {
-                // Betting past its deadline closes; a ball in the air past its own is asked for
-                // again. Either way the ball is asked for, for every spin in the round — none, if
-                // nobody bet.
-                if phase == Phase::Betting {
-                    t.close(now, now + SPIN_TIMEOUT_SECS);
-                } else {
-                    t.deadline = now + SPIN_TIMEOUT_SECS;
-                }
+            Phase::Spinning => Ok(()),
+            Phase::Betting if now < t.deadline => Ok(()),
+            Phase::Betting => {
+                // Betting past its deadline closes, and the ball is asked for, for every spin in
+                // the round — none, if nobody bet.
+                t.close(now);
                 let b = Bettors::read(bettors_account)?;
                 let spins = if b.round == t.round { b.listed() } else { &[] };
                 vrf::request_randomness(

@@ -461,7 +461,7 @@ impl Wheel {
         Self::betting(id, 7, NOW + 5, &[])
     }
 
-    /// The ball of round `round` in the air since now, asked again at `deadline`.
+    /// The ball of round `round` in the air since now, `deadline` on the table.
     fn spinning(id: u64, round: u64, deadline: i64, spins: &[Pubkey]) -> Self {
         let mut w = Self::betting(id, round, NOW - 1, spins);
         w.table.phase = Phase::Spinning as u8;
@@ -937,6 +937,32 @@ fn the_ball_s_callback_is_handed_the_house_only_when_a_station_watches() {
         vec![(player.spin, false, true)],
         "a spin without a trailer has nobody to tell"
     );
+}
+
+#[test]
+#[ignore = "needs cargo build-sbf"]
+fn a_spin_s_ball_is_asked_for_once() {
+    let player = Player::new();
+    let ix = request_reveal(&player);
+    let ask = |spin: Account| {
+        let mut accounts: Vec<_> = ix.accounts.iter().map(|m| (m.pubkey, wallet())).collect();
+        accounts[1].1 = owned(vec![]);
+        accounts[2].1 = spin;
+        accounts[7].1 = builtin(vrf(), "fake_vrf");
+        mollusk().process_instruction(&ix, &accounts)
+    };
+    let first = ask(player.spin_account(SpinStatus::Bought, 3));
+    assert_eq!(first.raw_result, Ok(()));
+    assert_eq!(calls_to(vrf()).len(), 1);
+    let spin = &first.resulting_accounts.iter().find(|(k, _)| *k == player.spin).unwrap().1;
+    assert_eq!(bytemuck::from_bytes::<Spin>(&spin.data[..Spin::SIZE]).status, SpinStatus::Requested as u64);
+
+    let again = ask(spin.clone());
+    assert_eq!(again.raw_result, core(casino_core::CoreError::WrongStatus), "a second ask is refused");
+    assert!(calls_to(vrf()).is_empty());
+    for status in [SpinStatus::Rolled, SpinStatus::Collected] {
+        assert_eq!(ask(player.spin_account(status, 3)).raw_result, core(casino_core::CoreError::WrongStatus));
+    }
 }
 
 /// The oracle's answer, signed by the program's scoped VRF identity, with `rest` after the spin.
@@ -1695,7 +1721,7 @@ fn the_tick_waits_for_the_deadline_then_asks_for_one_ball_for_the_round() {
     let result = mollusk().process_instruction(&ix, &named(&ix, &due.accounts()));
     assert_eq!(result.raw_result, Ok(()));
     let w = Wheel::after(0, &result.resulting_accounts);
-    assert_eq!((w.table.phase(), w.table.deadline, w.table.round), (Phase::Spinning, NOW + roulette::constants::SPIN_TIMEOUT_SECS, 9));
+    assert_eq!((w.table.phase(), w.table.deadline, w.table.round), (Phase::Spinning, 0, 9), "the round waits for its one answer");
     let requests = calls_to(vrf());
     assert_eq!(requests.len(), 1, "one ball for the round");
     let request = requested(&requests[0]);
@@ -1724,20 +1750,17 @@ fn the_tick_waits_for_the_deadline_then_asks_for_one_ball_for_the_round() {
 
 #[test]
 #[ignore = "needs cargo build-sbf"]
-fn a_ball_that_does_not_land_is_asked_for_again() {
+fn a_ball_in_the_air_is_never_asked_for_again() {
     let spins = [Pubkey::new_unique()];
     let ix = tick(0, 9);
-    let result = mollusk().process_instruction(&ix, &named(&ix, &Wheel::spinning(0, 9, NOW + 1, &spins).accounts()));
-    assert_eq!(result.raw_result, Ok(()));
-    assert!(calls_to(vrf()).is_empty(), "still within its time");
-
-    let result = mollusk().process_instruction(&ix, &named(&ix, &Wheel::spinning(0, 9, NOW, &spins).accounts()));
-    assert_eq!(result.raw_result, Ok(()));
-    let requests = calls_to(vrf());
-    assert_eq!(requests.len(), 1);
-    assert_eq!(requested(&requests[0]).args, 9u64.to_le_bytes(), "the same round, asked again");
-    let w = Wheel::after(0, &result.resulting_accounts);
-    assert_eq!((w.table.phase(), w.table.deadline), (Phase::Spinning, NOW + roulette::constants::SPIN_TIMEOUT_SECS));
+    // However long the oracle is silent, and with a deadline an older build left behind.
+    for deadline in [0, NOW - 60, NOW + 1] {
+        let w = Wheel::spinning(0, 9, deadline, &spins);
+        let result = mollusk().process_instruction(&ix, &named(&ix, &w.accounts()));
+        assert_eq!(result.raw_result, Ok(()));
+        assert!(calls_to(vrf()).is_empty() && calls_to(magic()).is_empty(), "asked once, when the betting closed");
+        assert_eq!(Wheel::after(0, &result.resulting_accounts).table, w.table, "the round waits");
+    }
 }
 
 #[test]

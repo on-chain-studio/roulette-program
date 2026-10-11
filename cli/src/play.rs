@@ -106,7 +106,7 @@ impl Round<'_, '_> {
     /// The round's own task closes it and asks for its ball. A round well past its deadline has
     /// lost its task, and is cranked by hand: `Tick` is permissionless.
     async fn crank_if_stuck(&self, table: u64, t: &Table) {
-        if t.phase() != Phase::Landed && now() >= t.deadline + STUCK_SECS {
+        if t.phase() == Phase::Betting && now() >= t.deadline + STUCK_SECS {
             let tick = crate::tick_instruction(table, t.round);
             if self.player.play(&self.at, &[tick]).await.is_ok() {
                 println!("  ⚙  cranked round {}'s tick by hand", t.round);
@@ -129,8 +129,8 @@ impl Round<'_, '_> {
     }
 
     /// Asks the oracle for the ball of a spin bought before tables had rounds, and waits for it to
-    /// land. Permissionless and retryable, and its own transaction, so a VRF request that fails
-    /// unwinds nothing paid for.
+    /// land. Its own transaction, so a VRF request that fails unwinds nothing paid for. Asked once:
+    /// a spin already asked for is only waited on.
     async fn reveal(&self, label: &str) -> Result<Spin> {
         let request = built(generated::Roulette::request_reveal_instruction(
             self.user(), house(), spin_of(&self.user()), identity(), VRF_EPHEMERAL_QUEUE, SLOT_HASHES, SYSTEM_PROGRAM,
@@ -176,8 +176,10 @@ impl Round<'_, '_> {
             // its own.
             if spin.round != 0 {
                 self.ball(spin.table_id, "the leftover spin's ball").await?;
-            } else {
+            } else if spin.status == BOUGHT {
                 self.reveal("the leftover spin").await?;
+            } else {
+                self.wait(ROLLED, "the leftover spin's ball").await?;
             }
         }
         self.paid().await?;
