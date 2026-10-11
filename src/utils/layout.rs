@@ -9,6 +9,44 @@ use crate::error::GameError;
 use crate::instructions::request_bet::PlaceBet;
 use crate::state::config::TableConfig;
 
+/// What a handful of chips costs, once each is on a spot of the layout in whole chips: what
+/// `request_bet` charges. Placing chips is the bet — they may join a layout already down this
+/// round — so the table's limits are judged by `resolve_bet` on the layout they make ([`check`]).
+pub fn chips(table: &TableConfig, bets: &[PlaceBet]) -> Result<u64, ProgramError> {
+    if table.step == 0 {
+        return Err(GameError::InvalidTable.into());
+    }
+    if bets.is_empty() || bets.len() > MAX_BETS {
+        return Err(GameError::InvalidBet.into());
+    }
+    let mut total = 0u64;
+    for b in bets {
+        if cover(b.kind, b.a, b.b).is_none() {
+            return Err(GameError::InvalidBet.into());
+        }
+        if b.amount == 0 || b.amount % table.step != 0 {
+            return Err(GameError::BetOutOfLimits.into());
+        }
+        total = total.checked_add(b.amount).ok_or(ProgramError::ArithmeticOverflow)?;
+    }
+    Ok(total)
+}
+
+/// `layout` with `chips` placed on it: a chip on a spot already bet adds to it; one on a new spot
+/// is a new bet at the end. Refused past `MAX_BETS` spots (`InvalidBet`).
+pub fn merge(layout: &[PlaceBet], chips: &[PlaceBet]) -> Result<Vec<PlaceBet>, ProgramError> {
+    let mut merged = Vec::with_capacity(MAX_BETS);
+    merged.extend_from_slice(layout);
+    for c in chips {
+        match merged.iter().position(|b: &PlaceBet| (b.kind, b.a, b.b) == (c.kind, c.a, c.b)) {
+            Some(i) => merged[i].amount = merged[i].amount.checked_add(c.amount).ok_or(ProgramError::ArithmeticOverflow)?,
+            None if merged.len() < MAX_BETS => merged.push(*c),
+            None => return Err(GameError::InvalidBet.into()),
+        }
+    }
+    Ok(merged)
+}
+
 /// The layout's total stake, once every bet is on the layout and within the table's limits and
 /// the worst pocket is within what the table pays.
 pub fn check(table: &TableConfig, bets: &[PlaceBet]) -> Result<u64, ProgramError> {

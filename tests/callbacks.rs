@@ -2911,3 +2911,107 @@ fn the_floor_keeps_a_seated_wallet_from_going_idle_and_seats_nobody() {
     ix.accounts[1].pubkey = seated_key(1);
     assert_eq!(mollusk().process_instruction(&ix, &named(&ix, &seated(1, &[(ada, NOW)]))).raw_result, core(casino_core::CoreError::InvalidPDA));
 }
+
+// ── placing chips on a bet already down ────────────────────────────────────────────────────
+
+/// `player`'s spin holding `bets` for round `round` of table 0, paid for, waiting for its ball.
+fn down(player: &Player, round: u32, bets: &[PlaceBet]) -> Account {
+    let mut account = waiting(player, 0, round, [0; 32]);
+    let s = bytemuck::from_bytes_mut::<Spin>(&mut account.data[..Spin::SIZE]);
+    s.count = bets.len() as u8;
+    s.stake = bets.iter().map(|b| b.amount).sum();
+    s.bets = [Bet { amount: 0, kind: 0, a: 0, b: 0, _pad: [0; 5] }; MAX_BETS];
+    for (slot, b) in s.bets.iter_mut().zip(bets) {
+        *slot = Bet { amount: b.amount, kind: b.kind, a: b.a, b: b.b, _pad: [0; 5] };
+    }
+    account
+}
+
+fn placed(spin: &Spin) -> Vec<PlaceBet> {
+    spin.wagers().map(|w| PlaceBet { kind: w.kind, a: w.a, b: w.b, amount: w.amount }).collect()
+}
+
+#[test]
+#[ignore = "needs cargo build-sbf"]
+fn chips_placed_in_the_window_add_to_the_round_s_bet() {
+    let player = Player::new();
+    let first = layout();
+    let generation = bytemuck::from_bytes::<Spin>(&down(&player, 7, &first).data[..Spin::SIZE]).generation;
+    // Red again (the same spot: the chips stack) and a new straight-up on 5.
+    let more = vec![PlaceBet { kind: RED_BET, a: 0, b: 0, amount: SOL / 10 }, PlaceBet { kind: STRAIGHT, a: 5, b: 0, amount: SOL / 100 }];
+    let ix = resolve_bet(&player, 0, more.clone(), true);
+    let wheel = Wheel::betting(0, 7, NOW + 5, &[player.spin]);
+    let result = mollusk().process_instruction(&ix, &at_wheel(&ix, down(&player, 7, &first), player.full_permission(), books(false), wheel.accounts()));
+    assert_eq!(result.raw_result, Ok(()));
+    let (s, _, _) = player.spin_after(&result.resulting_accounts);
+    let mut want = first.clone();
+    want[0].amount += SOL / 10;
+    want.push(more[1]);
+    assert_eq!(placed(&s), want, "the red stacks; the 5 is a new bet at the end");
+    let charged: u64 = more.iter().map(|b| b.amount).sum();
+    let before: u64 = first.iter().map(|b| b.amount).sum();
+    assert_eq!((s.status, s.generation, s.round, s.stake), (SpinStatus::Bought as u64, generation, 7, before + charged), "the same bet, grown");
+    let t = player.trailer_after(&result.resulting_accounts).unwrap();
+    assert_eq!((t.status, t.stake, t.round, t.generation), (observe::PENDING, before + charged, 7, generation));
+    assert_eq!(t.bet, s.placed(), "the floor is shown the merged layout");
+    let (a, intake) = books_after(&result.resulting_accounts);
+    assert_eq!((a.lamports_in, a.spins_placed[0]), (charged, 0), "only the new chips were paid in; no new spin");
+    assert_eq!(row(&intake.unwrap().stakes, [0; 32]), charged);
+    let w = Wheel::after(0, &result.resulting_accounts);
+    assert_eq!((w.bettors.count, w.table.bettors), (1, 1), "already listed: listed once");
+    println!("resolve_bet, adding 2 chips to 3 bets: {} CU", result.compute_units_consumed);
+}
+
+#[test]
+#[ignore = "needs cargo build-sbf"]
+fn a_layout_takes_chips_to_its_sixteenth_spot_and_no_further() {
+    let player = Player::new();
+    let wheel = || Wheel::betting(0, 7, NOW + 5, &[player.spin]).accounts();
+    let add = |down_bets: &[PlaceBet], chip: PlaceBet| {
+        let ix = resolve_bet(&player, 0, vec![chip], true);
+        mollusk().process_instruction(&ix, &at_wheel(&ix, down(&player, 7, down_bets), player.full_permission(), books(false), wheel()))
+    };
+    let all = widest();
+    // Fifteen down, the sixteenth placed: the widest layout, within the budget.
+    let result = add(&all[..15], all[15]);
+    assert_eq!(result.raw_result, Ok(()));
+    assert_eq!(placed(&player.spin_after(&result.resulting_accounts).0), all);
+    println!("resolve_bet, adding the 16th spot to 15: {} CU", result.compute_units_consumed);
+    assert!(result.compute_units_consumed < 200_000);
+    // Sixteen down: a seventeenth spot is refused; a chip on a spot already bet still stacks.
+    let seventeenth = PlaceBet { kind: STRAIGHT, a: 20, b: 0, amount: SOL / 100 };
+    assert_eq!(add(&all, seventeenth).raw_result, custom(roulette::error::GameError::InvalidBet as u32));
+    assert_eq!(add(&all, all[3]).raw_result, Ok(()));
+    // Past the table's limit on one spot: refused, as a layout placed whole would be.
+    let mut heavy = all[0];
+    heavy.amount = SOL;
+    assert_eq!(add(&all, heavy).raw_result, custom(roulette::error::GameError::BetOutOfLimits as u32));
+}
+
+#[test]
+#[ignore = "needs cargo build-sbf"]
+fn chips_are_refused_once_the_window_shuts_and_a_new_round_starts_fresh() {
+    let player = Player::new();
+    let chip = PlaceBet { kind: STRAIGHT, a: 5, b: 0, amount: SOL / 100 };
+    let ix = resolve_bet(&player, 0, vec![chip], true);
+    // The window shut: refused, so the vault unwinds the settle.
+    let shut = Wheel::betting(0, 7, NOW, &[player.spin]).accounts();
+    let result = mollusk().process_instruction(&ix, &at_wheel(&ix, down(&player, 7, &layout()), player.full_permission(), books(false), shut));
+    assert_eq!(result.raw_result, custom(roulette::error::GameError::BettingClosed as u32));
+    // A bet from a round gone by, still waiting for its ball, takes no chips for this one.
+    let open = Wheel::betting(0, 7, NOW + 5, &[]).accounts();
+    let result = mollusk().process_instruction(&ix, &at_wheel(&ix, down(&player, 6, &layout()), player.full_permission(), books(false), open));
+    assert_eq!(result.raw_result, core(casino_core::CoreError::AlreadyInitialized));
+    // Collected: the chips are a new bet, one generation on, its layout theirs alone.
+    let mut collected = down(&player, 6, &layout());
+    let generation = {
+        let s = bytemuck::from_bytes_mut::<Spin>(&mut collected.data[..Spin::SIZE]);
+        s.status = SpinStatus::Collected as u64;
+        s.generation
+    };
+    let open = Wheel::betting(0, 7, NOW + 5, &[]).accounts();
+    let result = mollusk().process_instruction(&ix, &at_wheel(&ix, collected, player.full_permission(), books(false), open));
+    assert_eq!(result.raw_result, Ok(()));
+    let (s, _, _) = player.spin_after(&result.resulting_accounts);
+    assert_eq!((placed(&s), s.generation, s.round, s.stake), (vec![chip], generation + 1, 7, SOL / 100));
+}

@@ -64,6 +64,7 @@ end, and a table with no chip is refused. `scripts/tables.json`:
 ```
 RequestBet ─ settle ─▶ layout on the spin (Bought), in the table's round
                        (a table with no round open: this bet opens one and schedules its Tick)
+RequestBet ─ settle ─▶ more chips on it, while the window is open (placing a chip is the bet)
 Tick, at the deadline ──▶ betting closed (Spinning) ── one VRF request ──▶ CallbackRound:
                           the ball on the table and on every spin in the round (Rolled)
 RequestCollect ─ settle ─▶ paid, spin Collected            (a loss is an empty receipt)
@@ -74,6 +75,19 @@ the VRF request and its callback, so a late answer meant for an earlier round ca
 this one. With the ball down there is nothing left to decide, so collecting is permissionless: an
 abandoned spin can be paid out by anyone, to its player. A collected spin bets into whatever round
 is open next.
+
+**Placing a chip is the bet.** While the round's betting is open, a `RequestBet` on a spin that
+already holds this round's bet (Bought, same table and round) adds its chips to that layout: the
+receipt charges only the new chips, player → house, and the settle merges them — a chip on a spot
+already bet adds to it, one on a new spot is a new bet at the end — keeping the bet's generation
+and round. The merged layout must still be within the table's limits (per spot, the payout cap)
+and `MAX_BETS` (16) spots, or it is refused (`BetOutOfLimits`, `PayoutTooLarge`, `InvalidBet`) and
+the vault unwinds the settle. The spin is listed in the round once; its trailer (stake, `bet`)
+and so the floor's view show the merged layout. Once the window shuts, `BettingClosed` as before;
+a bet from an earlier round still waiting for its ball takes no chips (`AlreadyInitialized`); a
+collected spin starts a new bet, as before. `request_bet` prices only the chips (`layout::chips`:
+spots, whole chips, at most 16); the table's limits are judged in `resolve_bet` on the layout the
+chips make. Pulling back is unchanged.
 
 ## The wheel
 

@@ -21,10 +21,13 @@ impl PlaceBet {
     }
 }
 
-/// Bets a whole layout on one spin: a receipt for its total stake, player → house. The settle
-/// callback writes the layout onto the player's `["spin", user]` with the table's terms copied
-/// beside it — so a spin carries a layout if and only if it is paid for, and a dropped settle
-/// costs nothing and changes nothing.
+/// Places chips on one spin: a receipt for exactly those chips, player → house. The settle
+/// callback writes them onto the player's `["spin", user]` with the table's terms copied beside
+/// it — a new layout, or, while the round's betting is open and the spin already holds this
+/// round's bet, added to that layout (placing a chip is the bet). The table's limits are judged
+/// there, on the layout the chips make; a layout they break is refused and the vault unwinds the
+/// settle. So a spin carries a layout if and only if it is paid for, and a dropped settle costs
+/// nothing and changes nothing.
 ///
 /// Nothing is drawn here. The ball comes from the VRF seed that `RequestReveal` asks for next, so
 /// a failed request cannot unwind a bet that is already settled.
@@ -78,7 +81,7 @@ impl RequestBet {
         }
 
         let table = Config::item(config_account, self.table_id)?;
-        let stake = layout::check(table, &self.bets)?;
+        let stake = layout::chips(table, &self.bets)?;
 
         let movements = vec![receipt::Movement { mint: Pubkey::new_from_array(table.mint), amount: stake, from: 0, to: 1 }];
 

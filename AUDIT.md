@@ -187,10 +187,12 @@ in. What was weighed:
   the vault and the floor; what the floor copies onto a public station is its business, and the
   station address the trailer names is public anyway.
 
-### The layout is checked twice per bet — kept
+### The layout is checked twice per bet — changed (see **Pending re-audit**)
 
-`request_bet` prices the receipt from `layout::check`; `resolve_bet` runs it again against the
-table it is about to stamp on the spin. The vault echoes `request_bet`'s own arguments into the
+Before chips could be added: `request_bet` priced the receipt from `layout::check`; `resolve_bet`
+ran it again against the table it is about to stamp on the spin. Now `request_bet` prices the
+chips alone (`layout::chips`) and only `resolve_bet` judges the table's limits, on the merged
+layout. The vault echoes `request_bet`'s own arguments into the
 callback and a receipt is created and consumed in one transaction, so the second check can only
 disagree if an admin re-tunes the table inside that very transaction. It stays as cheap defence:
 after `dde26d0` (constant covers, set-bit worst case, one sort instead of a scan per bet) a
@@ -245,6 +247,17 @@ retried.
   12 spins), so a late answer notes its re-armed task's arming fire; a request from before it
   re-arms nothing, and the overdue table restarts with the next player. A task from before this
   build signs as nobody and keeps the clock gates.
+
+- Placing a chip is the bet (owner decision, same day). `ResolveBet` on a spin still `Bought` for
+  this table's round, while the betting is open, merges the new chips into its layout
+  (`layout::merge`: same spot adds, new spot appended, past 16 spots `InvalidBet`) and checks the
+  merged layout with `layout::check`; the generation and round stay, the stake becomes the
+  merged total, and the books count only the new chips (`lamports_in`, intake) and no new spin.
+  The receipt charges exactly the chips (`layout::chips`), so the house never takes more than was
+  placed, and a merged layout breaking a limit fails the settle, which the vault unwinds. To
+  check: that a Bought spin of another table or round, or Rolled/Requested, still refuses
+  (`AlreadyInitialized`), and that no path merges after the window shuts (`join` refuses first).
+  Measured: adding the 16th spot to 15, 30,184 CU; adding 2 chips to 3 bets, 28,788.
 
 **Parked.** An unanswered request leaves the round waiting in the air (bets refused, the wheel
 held) and a pre-round spin `Requested`, until a separate fix decides what a stuck round needs.

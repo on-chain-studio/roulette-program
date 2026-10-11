@@ -328,15 +328,18 @@ fn bet_on(player: &Player, bets: Vec<PlaceBet>) -> Result<(), InstructionError> 
 
 #[test]
 #[ignore = "needs cargo build-sbf"]
-fn a_layout_the_table_will_not_take_is_refused_before_any_money_moves() {
+fn chips_off_the_layout_are_refused_before_any_money_moves() {
     let player = Player::new();
     let bet = |kind, a, amount| PlaceBet { kind, a, b: 0, amount };
     assert_eq!(bet_on(&player, vec![bet(STRAIGHT, 37, SOL / 100)]), game(GameError::InvalidBet));
     assert_eq!(bet_on(&player, vec![]), game(GameError::InvalidBet));
-    assert_eq!(bet_on(&player, vec![bet(RED_BET, 0, SOL)]), game(GameError::BetOutOfLimits));
-    assert_eq!(bet_on(&player, vec![bet(RED_BET, 0, SOL / 100 + 1)]), game(GameError::BetOutOfLimits));
+    assert_eq!(bet_on(&player, vec![bet(RED_BET, 0, SOL / 100 + 1)]), game(GameError::BetOutOfLimits), "not whole chips");
+    // The table's limits are judged on the layout the chips make, which may already hold a bet:
+    // in the settle (`resolve_bet`), where a layout breaking them is refused and the vault unwinds
+    // the settle. Here such chips reach the vault.
+    assert_eq!(bet_on(&player, vec![bet(RED_BET, 0, SOL)]), Err(InstructionError::UnsupportedProgramId));
     let split = PlaceBet { kind: roulette_engine::SPLIT, a: 32, b: 35, amount: SOL / 2 };
-    assert_eq!(bet_on(&player, vec![bet(STRAIGHT, 32, SOL / 2), split]), game(GameError::PayoutTooLarge));
+    assert_eq!(bet_on(&player, vec![bet(STRAIGHT, 32, SOL / 2), split]), Err(InstructionError::UnsupportedProgramId));
 }
 
 #[test]

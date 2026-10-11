@@ -79,11 +79,15 @@ impl ResolveBet {
 
         let spin_bump = pda::validate(program_id, spin_account, &[b"spin", self.human.as_ref()])?;
 
-        // The spin is reused: the previous bet on it must be paid out first. A second stake
-        // settling while one is live fails here — and having failed, the vault's post-CPI
+        // The spin is reused: the previous bet on it must be paid out first — unless it is this
+        // round's bet, still open, which more chips join (checked once `join` knows the round). A
+        // second stake settling over any other live bet fails here — and having failed, the vault's post-CPI
         // assertion unwinds the whole settle, so the player is not charged for it. The previous
         // spin is read by its head alone, so one left at an older layout still carries its
         // generation on.
+        // Chips placed on this round's bet, while the betting is open, add to its layout: the bet
+        // the spin already holds, with its generation and round.
+        let mut adding: Option<(u64, u32)> = None;
         let (generation, number, seed) = if spin_account.data_len() == 0 {
             (1, NO_NUMBER, [0; 32])
         } else {
@@ -94,7 +98,13 @@ impl ResolveBet {
             if previous.user != self.human.to_bytes() || previous.discriminator != spin::DISCRIMINATOR {
                 return Err(CoreError::Unauthorized.into());
             }
-            if previous.status != SpinStatus::Collected as u64 {
+            if previous.status == SpinStatus::Bought as u64 && spin_account.data_len() == Spin::OBSERVED_SIZE {
+                let s = Spin::load(spin_account)?;
+                if s.table_id != self.table_id || s.round == 0 {
+                    return Err(CoreError::AlreadyInitialized.into());
+                }
+                adding = Some((s.generation, s.round));
+            } else if previous.status != SpinStatus::Collected as u64 {
                 return Err(CoreError::AlreadyInitialized.into());
             }
             // The last result carries over from a spin with this body and terms, whatever trailer
@@ -106,11 +116,24 @@ impl ResolveBet {
                 ) => (s.number, s.seed),
                 _ => (NO_NUMBER, [0; 32]),
             };
-            (previous.generation.checked_add(1).ok_or(ProgramError::ArithmeticOverflow)?, number, seed)
+            match adding {
+                Some((generation, _)) => (generation, number, seed),
+                None => (previous.generation.checked_add(1).ok_or(ProgramError::ArithmeticOverflow)?, number, seed),
+            }
         };
 
         let terms = *Config::item(config_account, self.table_id)?;
-        let stake = layout::check(&terms, &self.bets)?;
+        // What the receipt charged: these chips alone.
+        let paid = layout::chips(&terms, &self.bets)?;
+        let layout = match adding {
+            Some(_) => {
+                let s = Spin::load(spin_account)?;
+                let down: Vec<PlaceBet> = s.wagers().map(|w| PlaceBet { kind: w.kind, a: w.a, b: w.b, amount: w.amount }).collect();
+                layout::merge(&down, &self.bets)?
+            }
+            None => self.bets.clone(),
+        };
+        let stake = layout::check(&terms, &layout)?;
 
         // The round this layout rides, refused here if the table is not taking bets — before the
         // spin is touched.
@@ -119,6 +142,10 @@ impl ResolveBet {
             program_id, table_account, bettors_account, bettors_permission, house, house_seeds, ephemeral_vault,
             magic_program, magic_context, permission_program, spin_account,
         )?;
+        // Only this round's bet takes more chips; one from a round gone by waits for its ball.
+        if adding.is_some_and(|(_, at)| at as u64 != round) {
+            return Err(CoreError::AlreadyInitialized.into());
+        }
 
         if spin_account.data_len() == 0 {
             create_ephemeral_account(
@@ -154,12 +181,12 @@ impl ResolveBet {
             // The last result stays readable until this bet's ball lands over it.
             s.number = number;
             s.seed = seed;
-            s.count = self.bets.len() as u8;
+            s.count = layout.len() as u8;
             s.arming = 0;
             s._pad = [0; 1];
             s.round = u32::try_from(round).map_err(|_| ProgramError::ArithmeticOverflow)?;
             s.bets = [Bet { amount: 0, kind: 0, a: 0, b: 0, _pad: [0; 5] }; MAX_BETS];
-            for (slot, bet) in s.bets.iter_mut().zip(&self.bets) {
+            for (slot, bet) in s.bets.iter_mut().zip(&layout) {
                 *slot = Bet { amount: bet.amount, kind: bet.kind, a: bet.a, b: bet.b, _pad: [0; 5] };
             }
             s.placed()
@@ -193,14 +220,16 @@ impl ResolveBet {
         {
             let a = Analytics::load_mut(analytics_account)?;
             if terms.mint == SOL_MINT {
-                a.lamports_in = a.lamports_in.saturating_add(stake);
+                a.lamports_in = a.lamports_in.saturating_add(paid);
             }
-            if let Some(slot) = a.spins_placed.get_mut(self.table_id as usize) {
-                casino_core::analytics::count(slot);
+            if adding.is_none() {
+                if let Some(slot) = a.spins_placed.get_mut(self.table_id as usize) {
+                    casino_core::analytics::count(slot);
+                }
             }
         }
         if let Some(intake) = Analytics::intake_mut(analytics_account)? {
-            casino_core::analytics::record_payout(&mut intake.stakes, &terms.mint, stake);
+            casino_core::analytics::record_payout(&mut intake.stakes, &terms.mint, paid);
         }
 
         // The station is the floor's; the one trailing account this program owns is a seated list.
