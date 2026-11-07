@@ -41,7 +41,7 @@ pub const SLOT_HASHES: Pubkey = Pubkey::from_str_const("SysvarS1otHashes11111111
 /// How long a table takes bets once a round is open. While anyone is seated the wheel rolls on by
 /// itself — betting, the ball, its result, the next betting — whether or not anyone bets; every bet
 /// at the table in the window rides the same ball.
-pub const BETTING_SECS: i64 = 18;
+pub const BETTING_SECS: i64 = 19;
 /// How long the ball rolls once the betting shuts, as the people at the table watch it: the next
 /// round opens no sooner than this and [`RESULT_SECS`] after the betting shut.
 pub const SPIN_SECS: i64 = 6;

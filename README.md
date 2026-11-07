@@ -114,7 +114,7 @@ chips make. Pulling back is unchanged.
 A table's round runs itself:
 
 1. **Landed** (phase 0). No round open; the last ball is on show (none, while `round` is 0). The
-   next bet at the table opens round `round + 1`: phase Betting, `deadline = now + 15 s`
+   next bet at the table opens round `round + 1`: phase Betting, `deadline = now + 19 s`
    (`BETTING_SECS`), the private list reset, and the house schedules the round's task — `Tick`
    (25), under a task id per table and round (`round::tick_id`), landing on the deadline.
    Nothing fires on a clock: every task is scheduled to land on a deadline (`round::at`). The
