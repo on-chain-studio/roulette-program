@@ -11,7 +11,9 @@ use casino_ops::{sol, Chain, Endpoint, Instruction, Keypair, Player, Pubkey, Sig
 use roulette::instructions::request_bet::{PlaceBet, RequestBet};
 use roulette::instructions::request_collect::payout;
 use roulette::instructions::resolve_bet::ResolveBet;
+use roulette::instructions::join_table::JoinTable;
 use roulette::instructions::resolve_collect::ResolveCollect;
+use roulette::instructions::set_layout::{ResolveSetLayout, SetLayout};
 use roulette::state::config::TableConfig;
 use roulette::state::spin::{self, Spin, SpinStatus};
 use roulette::state::table::{Phase, Table};
@@ -45,6 +47,8 @@ pub fn layout(table: &TableConfig) -> Vec<PlaceBet> {
 struct Round<'p, 'c> {
     player: &'p Player<'c>,
     at: Endpoint,
+    /// Bet as the browser does, with `SetLayout`, rather than `RequestBet`.
+    by_layout: bool,
 }
 
 impl Round<'_, '_> {
@@ -83,6 +87,31 @@ impl Round<'_, '_> {
         Ok(())
     }
 
+    /// The browser's bet: sit (refreshing the session key's seat), then "my layout for this round
+    /// is `bets`" as `version`, its settle naming the seated list so the bet keeps the seat.
+    async fn set_layout(&self, table: u64, bets: Vec<PlaceBet>, version: u64) -> Result<()> {
+        let (user, session) = (self.user(), self.player.session.pubkey());
+        let join = built(generated::Roulette::join_table_instruction(
+            session, config(), house(), table_of(table), bettors_of(table), permission::address(&bettors_of(table)),
+            crate::seated_of(table), permission::address(&crate::seated_of(table)), EPHEMERAL_VAULT, MAGIC_PROGRAM,
+            PERMISSION_PROGRAM, MAGIC_CONTEXT, JoinTable { table_id: table },
+        ))?;
+        let request = built(generated::Roulette::set_layout_instruction(
+            session, user, config(), house(), self.player.receipt(), EPHEMERAL_VAULT, MAGIC_PROGRAM, VAULT_PROGRAM,
+            Treasury::house::<Roulette>().ledger, MAGIC_CONTEXT, spin_of(&user), table_of(table),
+            SetLayout { table_id: table, version, bets: bets.clone() },
+        ))?;
+        let seated = solarium_client::wire::AccountMeta::new(crate::seated_of(table), false);
+        let resolve = built(generated::Roulette::resolve_set_layout_instruction(
+            self.player.receipt(), vault::authority(), config(), house(), spin_of(&user), EPHEMERAL_VAULT, MAGIC_PROGRAM,
+            analytics(), permission::address(&spin_of(&user)), PERMISSION_PROGRAM, table_of(table), bettors_of(table),
+            permission::address(&bettors_of(table)), MAGIC_CONTEXT, [seated],
+            ResolveSetLayout { human: user, table_id: table, consenter: session, version, down: 0, bets },
+        ))?;
+        self.player.play(&self.at, &[join, request, self.player.settle::<Roulette>(resolve)]).await?;
+        Ok(())
+    }
+
     /// Bets, or waits out the ball in the air and bets on the next round: a table refuses bets
     /// from its betting deadline until the ball lands.
     async fn join(&self, table: u64, bets: Vec<PlaceBet>) -> Result<()> {
@@ -93,6 +122,7 @@ impl Round<'_, '_> {
                     self.crank_if_stuck(table, &t).await;
                     casino_ops::sleep(1_000).await;
                 }
+                _ if self.by_layout => return self.set_layout(table, bets, 1).await,
                 _ => return self.bet(table, bets).await,
             }
         }
@@ -187,7 +217,7 @@ impl Round<'_, '_> {
     }
 }
 
-pub async fn play(chain: &Chain, wallet: &Keypair, table: u64, close: bool) -> Result<()> {
+pub async fn play(chain: &Chain, wallet: &Keypair, table: u64, close: bool, by_layout: bool) -> Result<()> {
     let Some(terms) = crate::tables_on_chain(chain).await?.into_iter().nth(table as usize) else {
         bail!("table {table} is not on the shelf");
     };
@@ -201,7 +231,7 @@ pub async fn play(chain: &Chain, wallet: &Keypair, table: u64, close: bool) -> R
     // Enough for this layout and a leftover's; a deposit tops up only the shortfall.
     let live = player.ready(stake * 4, |m| println!("  ✅ {m}")).await?;
     println!("  ✅ live on the rollup with {live} lamports");
-    let round = Round { player: &player, at: player.rollup().await? };
+    let round = Round { player: &player, at: player.rollup().await?, by_layout };
 
     println!("2. bet");
     if round.finish_leftover().await? {

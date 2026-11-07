@@ -284,6 +284,9 @@ enum Command {
         /// Play as this keypair rather than the admin.
         #[arg(long)]
         wallet: Option<PathBuf>,
+        /// Bet as the browser does: sit, then `SetLayout` with the seated list on its settle.
+        #[arg(long)]
+        set_layout: bool,
     },
     #[command(flatten)]
     Admin(AdminCommand),
@@ -531,12 +534,12 @@ async fn main() -> Result<()> {
             println!("✅ table {id}'s seated permission names the program, {}: {}", members.iter().map(|k| short(*k)).collect::<Vec<_>>().join(", "), short(signature));
             Ok(())
         }
-        Command::Play { table, close, wallet } => {
+        Command::Play { table, close, wallet, set_layout } => {
             let wallet = match wallet {
                 Some(path) => keys::read(&path)?,
                 None => chain.admin.insecure_clone(),
             };
-            play::play(&chain, &wallet, table, close).await
+            play::play(&chain, &wallet, table, close, set_layout).await
         }
         Command::Admin(command) => command.run::<Roulette>(&chain).await,
     }
