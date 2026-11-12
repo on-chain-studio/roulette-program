@@ -520,8 +520,19 @@ fn only_the_admin_adds_a_caller() {
 #[test]
 #[ignore = "needs cargo build-sbf"]
 fn the_reserved_and_unknown_numbers_are_refused() {
-    for number in [0u64, 15, 27, 99] {
+    for number in [15u64, 99] {
         let result = mollusk().process_instruction(&Instruction::new_with_bytes(program(), &number.to_le_bytes(), vec![]), &[]);
         assert!(result.raw_result.is_err(), "instruction {number} answered something");
     }
+}
+
+/// A house withdrawal's receipt calls 0 back with the receipt and the vault's authority: it takes
+/// them and does nothing.
+#[test]
+#[ignore = "needs cargo build-sbf"]
+fn zero_takes_any_accounts_and_does_nothing() {
+    let a = Pubkey::new_unique();
+    let ix = Instruction::new_with_bytes(program(), &0u64.to_le_bytes(), vec![AccountMeta::new(a, false)]);
+    let result = mollusk().process_instruction(&ix, &[(a, Account::default())]);
+    assert!(result.raw_result.is_ok(), "0 refused: {:?}", result.raw_result);
 }

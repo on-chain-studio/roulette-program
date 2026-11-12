@@ -754,7 +754,7 @@ dependencies = [
 [[package]]
 name = "casino-core"
 version = "0.1.0"
-source = "git+ssh://git@github.com/on-chain-studio/casino-core.git#8ca951d72d15a65f1e2b5350d0a8de1a90502f2c"
+source = "git+ssh://git@github.com/on-chain-studio/casino-core.git#bbab208de8aeb764c037d83431ed1db350167122"
 dependencies = [
  "borsh",
  "bytemuck",
@@ -767,7 +767,7 @@ dependencies = [
 [[package]]
 name = "casino-ops"
 version = "0.1.0"
-source = "git+ssh://git@github.com/on-chain-studio/casino-ops.git#745acee69c7035504411025be2b381eb2da2ddd5"
+source = "git+ssh://git@github.com/on-chain-studio/casino-ops.git#6ce02eeace65deb87f46302b0fe46faf028635c4"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -790,7 +790,7 @@ dependencies = [
 [[package]]
 name = "casino-web"
 version = "0.1.0"
-source = "git+ssh://git@github.com/on-chain-studio/casino-web.git#5235496bf889c0734801294e77fcd4028260b398"
+source = "git+ssh://git@github.com/on-chain-studio/casino-web.git#3e85510211b2d77c006bdc28ae74c504d2a69692"
 dependencies = [
  "base64 0.22.1",
  "bs58",

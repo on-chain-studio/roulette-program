@@ -296,10 +296,16 @@ mod wire {
 
     #[test]
     fn the_reserved_and_unused_numbers_reach_nothing() {
-        for unused in [0, 15, 35, 255] {
+        for unused in [15, 37, 255] {
             assert!(Roulette::instruction(&input(unused, &[])).is_err(), "{unused} was answered");
         }
         assert!(Roulette::instruction(&[17, 0, 0, 0]).is_err(), "a short tag was answered");
+    }
+
+    /// A house withdrawal's receipt calls 0 back, and it must take any accounts and do nothing.
+    #[test]
+    fn zero_is_the_no_op_a_withdrawal_calls_back() {
+        assert!(Roulette::instruction(&input(0, &[])).is_ok(), "0 was not answered");
     }
 
     #[test]
