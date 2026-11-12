@@ -569,7 +569,7 @@ mod tests {
         assert_eq!(number(&shared::close_ledger::<Roulette>(&admin, &house, &[]).unwrap()), 11);
         assert_eq!(number(&shared::authorize_treasury::<Roulette>(&admin, &house).unwrap()), 12);
         assert_eq!(number(&shared::set_privacy::<Roulette>(&admin, &house, true).unwrap()), 13);
-        assert_eq!(number(&shared::withdraw_house::<Roulette>(&admin, &Pubkey::default(), 1).unwrap()), 14);
+        assert_eq!(number(&shared::withdraw_house::<Roulette>(&admin, &Pubkey::default(), 1).unwrap()[0]), 14);
         let floor = roulette::constants::PRIVATE_CASINO;
         let add = <Roulette as casino_ops::admin::AdminInstructions>::add_caller(
             admin, house.address, house.ledger, permission::address(&house.ledger), PERMISSION_PROGRAM, casino_core::ids::VAULT_PROGRAM,
