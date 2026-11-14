@@ -5,7 +5,7 @@ use casino_core::magicblock::EPHEMERAL_VAULT_ID;
 use crate::constants::{CONFIG, HOUSE};
 use crate::state::table::{Bettors, Seated, Table};
 use crate::state::Config;
-use crate::utils::accounts::require;
+use crate::utils::accounts::{require, require_magic_context};
 use crate::utils::round;
 
 /// A player sits down at a table, or says they are still there. The wheel rolls while anyone is
@@ -59,6 +59,7 @@ impl Wheel<'_> {
         require(self.config_account, &CONFIG)?;
         require(self.house, &HOUSE)?;
         require(self.ephemeral_vault, &EPHEMERAL_VAULT_ID)?;
+        require_magic_context(self.magic_context)?;
         // Only a table on the shelf.
         Config::item(self.config_account, table_id)?;
         round::make_wheel(

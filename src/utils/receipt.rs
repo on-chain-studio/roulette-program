@@ -8,7 +8,7 @@ use casino_core::receipt::{self, Movement};
 use casino_core::CoreError;
 
 use crate::constants::{HOUSE, HOUSE_LEDGER, HOUSE_SEEDS};
-use crate::utils::accounts::require;
+use crate::utils::accounts::{require, require_magic_context};
 
 /// The accounts every request opens its receipt over.
 /// Accounts: [wallet (signer, consents), user, house, receipt, ephemeral_vault, magic_program,
@@ -26,14 +26,15 @@ pub struct Request<'x> {
 }
 
 impl Request<'_> {
-    /// Refuses unless the wallet signed, the house and its ledger are the house's, and the
-    /// receipt is the wallet's.
+    /// Refuses unless the wallet signed, the house, its ledger and the Magic context are what
+    /// they must be, and the receipt is the wallet's.
     pub fn check(&self) -> ProgramResult {
         if !self.wallet.is_signer() {
             return Err(ProgramError::MissingRequiredSignature);
         }
         require(self.house, &HOUSE)?;
         require(self.house_ledger, &HOUSE_LEDGER)?;
+        require_magic_context(self.magic_context)?;
         if *self.receipt.address() != receipt::address(&crate::ID, self.wallet.address()) {
             return Err(CoreError::InvalidPDA.into());
         }

@@ -1,11 +1,11 @@
 use borsh::{BorshDeserialize, BorshSerialize};
 use casino_core::chain::*;
-use casino_core::magicblock::{MAGIC_CONTEXT_ID, MAGIC_PROGRAM_ID};
+use casino_core::magicblock::MAGIC_PROGRAM_ID;
 use casino_core::vault;
 
 use crate::constants::{ANALYTICS, HOUSE, HOUSE_LEDGER, HOUSE_SEEDS};
 use crate::state::spin::Spin;
-use crate::utils::accounts::{require, require_executor, require_player};
+use crate::utils::accounts::{require, require_executor, require_magic_context, require_player};
 use crate::utils::payout;
 
 /// The house paying a landed spin by itself: a `settle` from the house's ledger to the player's,
@@ -42,7 +42,7 @@ impl PaySpin {
         require(house, &HOUSE)?;
         require(house_ledger, &HOUSE_LEDGER)?;
         require(analytics_account, &ANALYTICS)?;
-        require(magic_context, &MAGIC_CONTEXT_ID)?;
+        require_magic_context(magic_context)?;
         require(magic_program, &MAGIC_PROGRAM_ID)?;
         require_executor(executor)?;
 

@@ -27,7 +27,7 @@ pinocchio = { version = "0.11.2", default-features = false, features = [
 borsh = { version = "1", features = ["derive"] }
 bytemuck = { version = "1", features = ["derive", "min_const_generics"] }
 # The chain half every game here shares: the vault, MagicBlock, the treasury instructions.
-# Pinned by Cargo.lock (c71eff8), not here: a rev pin and a branch request are two crates to Cargo,
+# Pinned by Cargo.lock, not here: a rev pin and a branch request are two crates to Cargo,
 # and casino-ops and casino-web, which roulette-ops and the clients link beside this crate, follow
 # casino-core's default branch — a rev here would load casino-core twice and the types would not
 # meet. Build with --locked; `cargo update -p casino-core` moves the pin.

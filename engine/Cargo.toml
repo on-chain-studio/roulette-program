@@ -1,7 +1,7 @@
 [package]
 name = "roulette-engine"
 version = "0.1.0"
-description = "Single-zero roulette: the pockets, what each bet covers, the pocket a seed lands on, and what a layout returns."
+description = "Double-zero roulette: the pockets, what each bet covers, the pocket a seed lands on, and what a layout returns."
 edition = "2021"
 
 [features]

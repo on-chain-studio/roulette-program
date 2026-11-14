@@ -3,7 +3,7 @@ use casino_core::chain::*;
 use casino_core::referral;
 
 use crate::constants::{ANALYTICS, HOUSE, HOUSE_SEEDS};
-use crate::utils::accounts::require;
+use crate::utils::accounts::{require, require_magic_context};
 
 /// Finds the referrer behind a referral code: the house's task, scheduled when an unlinked
 /// player's stake settled naming one. The code is the referrer's player account in any game;
@@ -28,6 +28,7 @@ impl LinkReferral {
         magic_program: &AccountInfo,
     ) -> ProgramResult {
         require(house, &HOUSE)?;
+        require_magic_context(magic_context)?;
         referral::link(
             &crate::ID, executor, house, HOUSE_SEEDS, code, spin_account,
             magic_context, magic_program, b"spin", &ANALYTICS,

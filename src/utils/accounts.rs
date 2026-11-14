@@ -3,6 +3,7 @@
 
 use casino_core::chain::*;
 use casino_core::ids::FLOOR_HOUSE;
+use casino_core::magicblock::MAGIC_CONTEXT_ID;
 use casino_core::{pda, vault, CoreError};
 
 use crate::constants::EXECUTOR;
@@ -13,6 +14,12 @@ pub fn require(account: &AccountInfo, key: &Pubkey) -> ProgramResult {
         return Err(CoreError::InvalidPDA.into());
     }
     Ok(())
+}
+
+/// Refuses unless `magic_context` is the rollup's Magic context: the house signs what it
+/// schedules there.
+pub fn require_magic_context(magic_context: &AccountInfo) -> ProgramResult {
+    require(magic_context, &MAGIC_CONTEXT_ID)
 }
 
 /// Refuses unless the house's crank executor signed: the instruction is a task's own fire, and

@@ -4,7 +4,7 @@ use casino_core::{pda, vrf};
 
 use crate::constants::{HOUSE, HOUSE_SEEDS, IDENTITY, IDENTITY_BUMP, RESULT_SECS, SPIN_SECS};
 use crate::state::table::{Bettors, Phase, Seated, Table};
-use crate::utils::accounts::{require, require_executor};
+use crate::utils::accounts::{require, require_executor, require_magic_context};
 use crate::utils::round;
 
 /// The table's round running itself, fired at its deadlines and nowhere between: the round's one
@@ -56,6 +56,7 @@ impl Tick {
         require(house, &HOUSE)?;
         require(identity, &IDENTITY)?;
         require_executor(executor)?;
+        require_magic_context(magic_context)?;
         round::require_vrf(oracle_queue, slot_hashes, system_program, vrf_program)?;
 
         let t = Table::load_mut(table_account)?;

@@ -12,7 +12,7 @@ use crate::state::config::TableConfig;
 use crate::state::spin::{self, Spin, SpinStatus, NO_NUMBER};
 use crate::state::table::{Bettors, Phase, Seated, Table};
 use crate::state::Config;
-use crate::utils::accounts::require;
+use crate::utils::accounts::{require, require_magic_context};
 use crate::utils::layout::{self, PlaceBet};
 use crate::utils::{receipt, round};
 
@@ -108,6 +108,7 @@ pub(crate) fn place(who: &Placer, placing: Placing, f: &Felt) -> ProgramResult {
     receipt::settled(f.vault_authority, f.house, f.ephemeral_vault)?;
     require(f.config_account, &CONFIG)?;
     require(f.analytics_account, &ANALYTICS)?;
+    require_magic_context(f.magic_context)?;
     let spin_bump = pda::validate(program_id, spin_account, &[b"spin", who.human.as_ref()])?;
     let spin_seeds: &[&[u8]] = &[b"spin", who.human.as_ref(), &[spin_bump]];
 
