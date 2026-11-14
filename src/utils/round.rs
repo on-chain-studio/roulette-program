@@ -189,7 +189,7 @@ impl Payer {
     /// The `PaySpin` a landed spin's task fires, paying `player_ledger`, signed by the house's
     /// crank executor so the fire is known for the task's own.
     /// Accounts: [house (w), house_ledger (w), spin (w), player_ledger (w), table, vault_program,
-    ///            analytics (w), executor (s)]
+    ///            analytics (w), executor (s), magic_context (w), magic_program]
     pub fn instruction(&self, spin: &Pubkey, player_ledger: &Pubkey, table: &Pubkey) -> Instruction {
         Instruction {
             program_id: crate::ID,
@@ -202,6 +202,9 @@ impl Payer {
                 AccountMeta::new_readonly(casino_core::ids::VAULT_PROGRAM, false),
                 AccountMeta::new(self.analytics, false),
                 AccountMeta::new_readonly(EXECUTOR, true),
+                // For the referrer's credit the payout schedules on a referred spin.
+                AccountMeta::new(MAGIC_CONTEXT_ID, false),
+                AccountMeta::new_readonly(MAGIC_PROGRAM_ID, false),
             ],
             data: ix::PAY_SPIN.to_le_bytes().to_vec(),
         }

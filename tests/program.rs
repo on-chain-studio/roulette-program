@@ -297,7 +297,7 @@ fn bet_on(player: &Player, bets: Vec<PlaceBet>) -> Result<(), InstructionError> 
     );
     let ix = instruction(
         16,
-        RequestBet { table_id: 0, bets },
+        RequestBet { table_id: 0, bets, referrer: casino_core::referral::Referrer(None) },
         vec![
             AccountMeta::new_readonly(player.session, true),
             AccountMeta::new_readonly(player.user, false),

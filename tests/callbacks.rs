@@ -329,6 +329,10 @@ impl Player {
             bet: body.placed(),
             ..Observable::new(observe::KIND_ROULETTE)
         };
+        // The current layout: the referral section, unlinked, between the terms and the trailer.
+        let mut section = vec![0u8; casino_core::referral::SIZE];
+        casino_core::referral::Referral::unlinked().write(&mut section, 0).unwrap();
+        account.data.extend_from_slice(&section);
         account.data.extend_from_slice(bytemuck::bytes_of(&trailer));
         account
     }
@@ -511,7 +515,7 @@ impl Wheel {
 
 fn resolve_bet(player: &Player, table_id: u64, bets: Vec<PlaceBet>, signed: bool) -> Instruction {
     let mut data = 17u64.to_le_bytes().to_vec();
-    let args = ResolveBet { human: core_key(&player.user), table_id, consenter: core_key(&player.session), bets };
+    let args = ResolveBet { human: core_key(&player.user), table_id, consenter: core_key(&player.session), bets, referrer: casino_core::referral::Referrer(None) };
     data.extend(borsh::to_vec(&args).unwrap());
     Instruction::new_with_bytes(
         program(),
@@ -1441,7 +1445,7 @@ fn request_bet(player: &Player, bets: Vec<PlaceBet>) -> (Instruction, Vec<(Pubke
     let (ephemeral_vault, magic_context) =
         (fixed(casino_core::magicblock::EPHEMERAL_VAULT_ID), fixed(casino_core::magicblock::MAGIC_CONTEXT_ID));
     let mut data = 16u64.to_le_bytes().to_vec();
-    data.extend(borsh::to_vec(&RequestBet { table_id: 0, bets }).unwrap());
+    data.extend(borsh::to_vec(&RequestBet { table_id: 0, bets, referrer: casino_core::referral::Referrer(None) }).unwrap());
     let ix = Instruction::new_with_bytes(
         program(),
         &data,
@@ -2590,7 +2594,8 @@ fn paid_arming(player: &Player, status: SpinStatus, number: u8, closed: i64, arm
 fn paid_by(player: &Player, status: SpinStatus, number: u8, closed: i64, arming: u8, own: bool) -> mollusk_svm::result::InstructionResult {
     let mut ix = pay_spin(player, 0);
     if !own {
-        ix.accounts.pop();
+        let executor = fixed(roulette::constants::EXECUTOR);
+        ix.accounts.retain(|m| m.pubkey != executor);
     }
     let mut spin = waiting(player, 0, 9, [0; 32]);
     {
@@ -3024,6 +3029,7 @@ fn resolve_set(player: &Player, bets: Vec<PlaceBet>, version: u64, down: u64, co
     let mut ix = resolve_bet(player, 0, vec![], true);
     let args = roulette::instructions::set_layout::ResolveSetLayout {
         human: core_key(&player.user), table_id: 0, consenter: core_key(&consenter), version, down, bets,
+        referrer: casino_core::referral::Referrer(None),
     };
     ix.data = [36u64.to_le_bytes().to_vec(), borsh::to_vec(&args).unwrap()].concat();
     ix
@@ -3192,7 +3198,7 @@ fn a_set_layout_keeps_the_table_s_limits_and_starts_a_new_round_fresh() {
 /// `deadline`): the movements of the receipt it asked the vault for — (amount, from, to) — or why
 /// it was refused.
 fn set_request(player: &Player, bets: Vec<PlaceBet>, version: u64, spin: Account, deadline: i64) -> Result<Vec<(u64, u8, u8)>, InstructionError> {
-    let args = roulette::instructions::set_layout::SetLayout { table_id: 0, version, bets };
+    let args = roulette::instructions::set_layout::SetLayout { table_id: 0, version, bets, referrer: casino_core::referral::Referrer(None) };
     let ix = Instruction::new_with_bytes(
         program(),
         &[35u64.to_le_bytes().to_vec(), borsh::to_vec(&args).unwrap()].concat(),

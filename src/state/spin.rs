@@ -1,6 +1,7 @@
 use bytemuck::{Pod, Zeroable};
 use casino_core::chain::*;
 use casino_core::observe::{self, Observable};
+use casino_core::referral::{self, Referral};
 use roulette_engine::{Wager, MAX_BETS};
 
 use crate::state::config::TableConfig;
@@ -118,10 +119,18 @@ impl Spin {
     /// `resolve_bet` brings an account left at another layout back to.
     pub const WITH_TERMS: usize = Self::SIZE + size_of::<TableConfig>();
 
-    /// With the floor's trailer after the terms: the size every spin is created at now, and the
-    /// size `resolve_bet` brings an account left at any other back to. A spin at `WITH_TERMS` is
-    /// this layout from before the trailer: the same body and terms, with nothing after them.
-    pub const OBSERVED_SIZE: usize = Self::WITH_TERMS + observe::SIZE;
+    /// Where the player's [`Referral`] section sits: right after the terms, before the floor's
+    /// trailer, which stays the account's last bytes.
+    pub const REFERRAL_AT: usize = Self::WITH_TERMS;
+
+    /// `[Spin][terms][referral][trailer]`: the size every spin is created at now, and the size
+    /// `resolve_bet` brings an account left at any other back to. A spin at `WITH_TERMS` is this
+    /// layout from before the trailer: the same body and terms, with nothing after them.
+    pub const OBSERVED_SIZE: usize = Self::WITH_TERMS + referral::SIZE + observe::SIZE;
+
+    /// The layout from before referrals: the trailer straight after the terms. Its next bet grows
+    /// it in place, its last ball carrying over.
+    pub const PRE_REFERRAL_SIZE: usize = Self::WITH_TERMS + observe::SIZE;
 
     /// The same body and terms with the trailer's first layout after them (`OBSERVE1`, 136
     /// bytes), which no floor ever read: a spin left at it is resized like one from before the
@@ -208,7 +217,7 @@ impl Spin {
     /// The floor's view of this spin, on a spin that has one: a spin last bet on before the
     /// trailer existed gets it with its next bet, and until then there is nothing to show.
     pub fn observable(account: &AccountInfo) -> Option<Observable> {
-        if account.data_len() != Self::OBSERVED_SIZE { return None; }
+        if !Self::is_observed(account) { return None; }
         Observable::read_account(account)
     }
 
@@ -219,6 +228,23 @@ impl Spin {
             Some(trailer) => Observable { status, paid, ..trailer }.write(account),
             None => Ok(()),
         }
+    }
+
+    /// The player's referral section, on a spin at the current size.
+    pub fn referral(account: &AccountInfo) -> Option<Referral> {
+        if account.data_len() != Self::OBSERVED_SIZE { return None; }
+        Referral::read(&account.try_borrow().ok()?, Self::REFERRAL_AT)
+    }
+
+    pub fn write_referral(account: &AccountInfo, section: &Referral) -> ProgramResult {
+        if account.data_len() != Self::OBSERVED_SIZE { return Err(ProgramError::InvalidAccountData); }
+        section.write(&mut account.try_borrow_mut_data()?, Self::REFERRAL_AT)
+    }
+
+    /// Whether the account holds a body, terms and a trailer: the current layout or the one from
+    /// before referrals, whose bet in play is still a bet.
+    pub fn is_observed(account: &AccountInfo) -> bool {
+        matches!(account.data_len(), Self::OBSERVED_SIZE | Self::PRE_REFERRAL_SIZE)
     }
 
     /// The version of the layout `SetLayout` last wrote for this bet's round: the copy of the

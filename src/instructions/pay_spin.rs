@@ -3,6 +3,7 @@ use casino_core::chain::*;
 use casino_core::{observe, pda, vault, CoreError};
 
 use crate::constants::{EXECUTOR, SPIN_SECS};
+use crate::instructions::credit_referral::credit_stake;
 use crate::instructions::request_collect::payout;
 use crate::state::analytics::Analytics;
 use crate::state::spin::{Spin, SpinStatus};
@@ -21,7 +22,9 @@ use crate::state::table::Table;
 /// stays uncollected, for the player's own `RequestCollect`; it is never retried. A spin already collected
 /// (its player collected it themselves) is left as it is. Only a task can run this: a client's
 /// transaction naming a player's ledger is refused by the rollup, and `RequestCollect` is theirs.
-/// Accounts: [house, house_ledger, spin, player_ledger, table, vault_program, analytics, executor (s)?]
+/// A referred spin's referrer is credited their cut of its stake as it is collected here.
+/// Accounts: [house, house_ledger, spin, player_ledger, table, vault_program, analytics, executor (s)?,
+///            magic_context?, magic_program?]
 #[derive(BorshDeserialize, BorshSerialize)]
 pub struct PaySpin;
 
@@ -38,6 +41,7 @@ impl PaySpin {
         vault_program: &AccountInfo,
         analytics_account: &AccountInfo,
         executor: Option<&AccountInfo>,
+        magic: Option<(&AccountInfo, &AccountInfo)>,
     ) -> ProgramResult {
         let program_id = &crate::ID;
         let house_bump = pda::validate(program_id, house, &[b"house"])?;
@@ -88,6 +92,7 @@ impl PaySpin {
             casino_core::analytics::count(slot);
         }
         Spin::load_mut(spin_account)?.status = SpinStatus::Collected as u64;
-        Spin::observe(spin_account, observe::SETTLED, amount)
+        Spin::observe(spin_account, observe::SETTLED, amount)?;
+        credit_stake(spin_account, house, house_bump, magic)
     }
 }

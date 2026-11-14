@@ -29,6 +29,8 @@ pub enum GameError {
     /// The spin's bet changed between a `SetLayout`'s request and its settle, so the difference the
     /// receipt moved is not this layout's. Refused, so it moves nothing.
     LayoutMoved        = 19,
+    /// The spin's player is owed referral earnings: claim them before the spin is closed.
+    StillOwed          = 20,
 }
 
 impl From<GameError> for ProgramError {

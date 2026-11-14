@@ -17,6 +17,9 @@ pub const ANALYTICS_READERS: [Pubkey; 2] = [DEV_KEY, OPS_KEY];
 /// The casino floor program. It is top-level over spins, so it must be a member of their permission.
 pub const PRIVATE_CASINO: Pubkey = Pubkey::from_str_const("EzQPZpLj8DccG7M7VCyr9kEm4wFLZi6pDGfxrAsLNz6z");
 
+/// `["analytics"]`, pinned so the referral tasks the house schedules need not derive it.
+pub const ANALYTICS: Pubkey = Pubkey::from_str_const("HLfmqS1gYRMZ2vKx21Wtg3djZoMbVVf3myFQzP9QKDZ8");
+
 /// `["house"]` and its bump, written out: the ball's callback checks the house it is handed for a
 /// floor publish against these instead of searching for them, which costs about 4,700 CU.
 pub const HOUSE: Pubkey = Pubkey::from_str_const("3ruv8H1UiA42NxZSneKzM2BNfFhxGV241Ca7QULysDCe");

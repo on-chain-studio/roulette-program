@@ -92,8 +92,8 @@ impl Initialize {
                 &system_instruction::create_account(
                     initializer.address(),
                     analytics_account.address(),
-                    pda::min_balance(Analytics::WITH_INTAKE),
-                    Analytics::WITH_INTAKE as u64,
+                    pda::min_balance(Analytics::REFERRALS_SIZE),
+                    Analytics::REFERRALS_SIZE as u64,
                     program_id,
                 ),
                 &[initializer.clone(), analytics_account.clone()],
@@ -102,12 +102,13 @@ impl Initialize {
             let a = Analytics::load_mut(analytics_account)?;
             a.discriminator = analytics::DISCRIMINATOR;
             a.version = analytics::VERSION;
-        } else if analytics_account.data_len() < Analytics::WITH_INTAKE && analytics_account.owned_by(program_id) {
-            // Made before the per-mint stakes: grown in place, the counters kept. Only while it is
-            // home — a delegated copy cannot be resized, and is left counting SOL alone until it
-            // is brought back (undelegate, re-run this, delegate again).
-            top_up(initializer, analytics_account, system_program, Analytics::WITH_INTAKE)?;
-            analytics_account.resize(Analytics::WITH_INTAKE)?;
+        } else if analytics_account.data_len() < Analytics::REFERRALS_SIZE && analytics_account.owned_by(program_id) {
+            // Made before the per-mint stakes or the referral counters: grown in place, the
+            // counters kept. Only while it is home — a delegated copy cannot be resized, and is
+            // left counting without them until it is brought back (undelegate, re-run this,
+            // delegate again).
+            top_up(initializer, analytics_account, system_program, Analytics::REFERRALS_SIZE)?;
+            analytics_account.resize(Analytics::REFERRALS_SIZE)?;
         }
 
         // The TEE permission: counters are the house's books, so only the analytics readers and

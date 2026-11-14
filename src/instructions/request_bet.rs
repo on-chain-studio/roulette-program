@@ -1,4 +1,5 @@
 use borsh::{BorshDeserialize, BorshSerialize};
+use casino_core::referral::Referrer;
 use casino_core::chain::*;
 use casino_core::{pda, receipt, vault, CoreError};
 use roulette_engine::Wager;
@@ -37,16 +38,19 @@ impl PlaceBet {
 pub struct RequestBet {
     pub table_id: u64,
     pub bets:     Vec<PlaceBet>,
+    /// A referral code: read only while the player's spin is not linked yet. Optional, last.
+    pub referrer: Referrer,
 }
 
 /// What `resolve_bet` is called back with after the `human` the vault puts first: the table, the
 /// consenter and the layout, laid out as `ResolveBet`'s remaining fields. They ride the receipt
 /// so the callback can write them — the vault is about to prove this key may act for the user.
-pub fn callback_args(table_id: u64, consenter: &Pubkey, bets: &[PlaceBet]) -> Result<Vec<u8>, ProgramError> {
-    let mut args = Vec::with_capacity(8 + 32 + 4 + bets.len() * 11);
+pub fn callback_args(table_id: u64, consenter: &Pubkey, bets: &[PlaceBet], referrer: &Referrer) -> Result<Vec<u8>, ProgramError> {
+    let mut args = Vec::with_capacity(8 + 32 + 4 + bets.len() * 11 + 32);
     args.extend_from_slice(&table_id.to_le_bytes());
     args.extend_from_slice(consenter.as_ref());
     bets.serialize(&mut args).map_err(|_| ProgramError::InvalidInstructionData)?;
+    args.extend_from_slice(referrer.bytes());
     Ok(args)
 }
 
@@ -85,7 +89,7 @@ impl RequestBet {
 
         let movements = vec![receipt::Movement { mint: Pubkey::new_from_array(table.mint), amount: stake, from: 0, to: 1 }];
 
-        let args = callback_args(self.table_id, wallet.address(), &self.bets)?;
+        let args = callback_args(self.table_id, wallet.address(), &self.bets, &self.referrer)?;
 
         receipt::create(
             vault_program, house, house_ledger, wallet, receipt_account, ephemeral_vault,

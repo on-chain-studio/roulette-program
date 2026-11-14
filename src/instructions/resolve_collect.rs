@@ -1,16 +1,19 @@
 use borsh::{BorshDeserialize, BorshSerialize};
 use casino_core::chain::*;
 use casino_core::magicblock::EPHEMERAL_VAULT_ID;
-use casino_core::{observe, pda, receipt, CoreError};
+use casino_core::{observe, pda, receipt, referral, CoreError};
 
+use crate::instructions::credit_referral::credit_stake;
 use crate::instructions::request_collect::payout;
 use crate::state::analytics::Analytics;
 use crate::state::spin::{Spin, SpinStatus};
 
 /// The settle callback: the payout has moved (or there was none), so the spin is collected and
 /// ready for the next bet. The result stays on it until then.
+/// A referred spin's referrer is credited their cut of its stake as it is collected here; that
+/// takes the magic context after these, which an older client does not send.
 /// Accounts: [receipt, vault_authority (signer), house, spin, ephemeral_vault, magic_program,
-///            analytics]
+///            analytics, magic_context?]
 #[derive(BorshDeserialize, BorshSerialize)]
 pub struct ResolveCollect {
     pub human: Pubkey,
@@ -28,13 +31,14 @@ impl ResolveCollect {
         ephemeral_vault: &AccountInfo,
         _magic_program: &AccountInfo,
         analytics_account: &AccountInfo,
+        rest: &[AccountInfo],
     ) -> ProgramResult {
         let program_id = &crate::ID;
 
         if *ephemeral_vault.address() != EPHEMERAL_VAULT_ID {
             return Err(CoreError::InvalidPDA.into());
         }
-        pda::validate(program_id, house, &[b"house"])?;
+        let house_bump = pda::validate(program_id, house, &[b"house"])?;
 
         receipt::require_callback(vault_authority)?;
 
@@ -64,6 +68,7 @@ impl ResolveCollect {
 
         Spin::load_mut(spin_account)?.status = SpinStatus::Collected as u64;
         // Paid out: the floor shows the ball and what it paid until the next bet, settled.
-        Spin::observe(spin_account, observe::SETTLED, amount)
+        Spin::observe(spin_account, observe::SETTLED, amount)?;
+        credit_stake(spin_account, house, house_bump, referral::magic_accounts(rest))
     }
 }

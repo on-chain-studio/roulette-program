@@ -4,6 +4,7 @@ use casino_core::magicblock::{create_ephemeral_account, resize_ephemeral_account
 use casino_core::ids::SOL_MINT;
 use casino_core::observe::{self, Observable};
 use casino_core::permission;
+use casino_core::referral::{self, Referral, Referrer};
 use casino_core::{pda, receipt, CoreError};
 use roulette_engine::MAX_BETS;
 
@@ -45,6 +46,8 @@ pub struct ResolveBet {
     /// itself.
     pub consenter: Pubkey,
     pub bets:      Vec<PlaceBet>,
+    /// The referral code the bet named, if any: read only while the spin is not linked.
+    pub referrer:  Referrer,
 }
 
 impl ResolveBet {
@@ -69,7 +72,7 @@ impl ResolveBet {
         rest: &[AccountInfo],
     ) -> ProgramResult {
         place(
-            &Placer { human: self.human, table_id: self.table_id, consenter: self.consenter },
+            &Placer { human: self.human, table_id: self.table_id, consenter: self.consenter, referrer: self.referrer.0 },
             Placing::Add(&self.bets),
             &Felt {
                 vault_authority, config_account, house, spin_account, ephemeral_vault, magic_program, analytics_account,
@@ -84,6 +87,8 @@ pub(crate) struct Placer {
     pub human:     Pubkey,
     pub table_id:  u64,
     pub consenter: Pubkey,
+    /// A referral code, 32 bytes, as the bet named it.
+    pub referrer:  Option<[u8; 32]>,
 }
 
 /// What a settle does to the spin's layout for the round.
@@ -151,7 +156,7 @@ pub(crate) fn place(who: &Placer, placing: Placing, f: &Felt) -> ProgramResult {
         if previous.user != who.human.to_bytes() || previous.discriminator != spin::DISCRIMINATOR {
             return Err(CoreError::Unauthorized.into());
         }
-        if previous.status == SpinStatus::Bought as u64 && spin_account.data_len() == Spin::OBSERVED_SIZE {
+        if previous.status == SpinStatus::Bought as u64 && Spin::is_observed(spin_account) {
             let s = Spin::load(spin_account)?;
             if s.table_id != who.table_id || s.round == 0 {
                 return Err(CoreError::AlreadyInitialized.into());
@@ -165,7 +170,7 @@ pub(crate) fn place(who: &Placer, placing: Placing, f: &Felt) -> ProgramResult {
         let (number, seed) = match Spin::load(spin_account) {
             Ok(s) if matches!(
                 spin_account.data_len(),
-                Spin::WITH_TERMS | Spin::FIRST_OBSERVED_SIZE | Spin::OBSERVED_SIZE
+                Spin::WITH_TERMS | Spin::FIRST_OBSERVED_SIZE | Spin::PRE_REFERRAL_SIZE | Spin::OBSERVED_SIZE
             ) => (s.number, s.seed),
             _ => (NO_NUMBER, [0; 32]),
         };
@@ -237,6 +242,8 @@ pub(crate) fn place(who: &Placer, placing: Placing, f: &Felt) -> ProgramResult {
     }
     let stake = layout::check(&terms, &layout)?;
 
+    // The player's link, kept through a resize; a spin of an older layout has none yet.
+    let kept = Spin::referral(spin_account);
     if spin_account.data_len() == 0 {
         create_ephemeral_account(
             f.house, spin_account, f.ephemeral_vault, f.magic_program,
@@ -252,6 +259,8 @@ pub(crate) fn place(who: &Placer, placing: Placing, f: &Felt) -> ProgramResult {
             Spin::OBSERVED_SIZE as u32,
             &[&[b"house", &[house_bump]]],
         )?;
+        // Whatever followed the terms — a trailer from before referrals — is rewritten below.
+        spin_account.try_borrow_mut_data()?[Spin::REFERRAL_AT..].fill(0);
     }
     // The trailer is written over the last bytes, whatever they are: never over a body.
     if spin_account.data_len() != Spin::OBSERVED_SIZE {
@@ -283,6 +292,22 @@ pub(crate) fn place(who: &Placer, placing: Placing, f: &Felt) -> ProgramResult {
     };
     Spin::write_terms(spin_account, &terms)?;
     Spin::set_layout_version(spin_account, version)?;
+    // A spin starts unlinked, whether new or grown from before referrals; only a credit links it.
+    let section = kept.unwrap_or_else(Referral::unlinked);
+    Spin::write_referral(spin_account, &section)?;
+    if kept.is_none() {
+        referral::count_player(Analytics::referrals(f.analytics_account));
+    }
+    // A code is read only while the spin is unlinked: its link task finds the code's owner and
+    // links this spin to their spin here. It carries no cut: a referrer is paid on the stake that
+    // rode the ball, when the spin is paid out, never on chips as they go down.
+    if let (None, Some(code)) = (section.referrer(), who.referrer) {
+        referral::schedule_link(
+            program_id, f.house, house_seeds, f.magic_context, f.magic_program,
+            &Pubkey::new_from_array(code), spin_account.address(), generation,
+            crate::RouletteInstruction::LINK_REFERRAL, 0,
+        )?;
+    }
     // The chips are down, and nothing is paid yet. What the floor was last shown of the ball
     // stays on show until this bet's lands over it.
     Observable {

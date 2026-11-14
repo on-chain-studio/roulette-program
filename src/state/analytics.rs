@@ -48,6 +48,16 @@ impl Analytics {
     /// The size `initialize` creates the account at, and grows a short one to.
     pub const WITH_INTAKE: usize = Self::SIZE + size_of::<Intake>();
 
+    /// The size once grown to hold the referral counters, which follow the intake.
+    pub const REFERRALS_SIZE: usize = Self::WITH_INTAKE + casino_core::referral::COUNTERS_SIZE;
+
+    /// The referral counters, or `None` on an account not grown to hold them yet.
+    pub fn referrals<'a>(account: &AccountInfo) -> Option<&'a mut casino_core::referral::Counters> {
+        let mut data = account.try_borrow_mut_data().ok()?;
+        let c = casino_core::referral::counters(&mut data, Self::WITH_INTAKE)?;
+        Some(unsafe { &mut *(c as *mut casino_core::referral::Counters) })
+    }
+
     /// The per-mint stakes, or `None` on an account from before they existed.
     pub fn intake_mut<'a>(account: &AccountInfo) -> Result<Option<&'a mut Intake>, ProgramError> {
         let mut data = account.try_borrow_mut_data()?;

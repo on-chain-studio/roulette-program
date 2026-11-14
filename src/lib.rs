@@ -62,6 +62,10 @@ pub mod instructions {
     pub mod seat_player;
     pub mod unseat_player;
     pub mod refresh_player;
+    pub mod credit_referral;
+    pub mod link_referral;
+    pub mod claim_referral;
+    pub mod pay_referral;
 }
 
 pub mod state;
@@ -181,10 +185,12 @@ impl Roulette {
         spin: &mut Account<'a>,
         ephemeral_vault: &mut Account<'a>,
         magic_program: &Account<'a>,
+        analytics: &mut Account<'a>,
         args: close_spin::CloseSpin,
     ) -> Result<()> {
         Ok(args.process(
             admin.info.as_view(), house.info.as_view(), spin.info.as_view(), ephemeral_vault.info.as_view(), magic_program.info.as_view(),
+            analytics.info.as_view(),
         )?)
     }
 
@@ -447,11 +453,13 @@ impl Roulette {
         ephemeral_vault: &mut Account<'a>,
         magic_program: &Account<'a>,
         analytics: &mut Account<'a>,
+        rest: &Remaining<'a>,
         args: resolve_collect::ResolveCollect,
     ) -> Result<()> {
         Ok(args.process(
             receipt.info.as_view(), vault_authority.info.as_view(), house.info.as_view(), spin.info.as_view(), ephemeral_vault.info.as_view(),
             magic_program.info.as_view(), analytics.info.as_view(),
+            &rest.iter().map(|account| *account.as_view()).collect::<Vec<_>>(),
         )?)
     }
 
@@ -650,10 +658,11 @@ impl Roulette {
         analytics: &mut Account<'a>,
         rest: &Remaining<'a>,
     ) -> Result<()> {
-        let executor = rest.iter().next().map(|account| *account.as_view());
+        let rest: Vec<_> = rest.iter().map(|account| *account.as_view()).collect();
         Ok(pay_spin::PaySpin.process(
             house.info.as_view(), house_ledger.info.as_view(), spin.info.as_view(), player_ledger.info.as_view(),
-            table.info.as_view(), vault_program.info.as_view(), analytics.info.as_view(), executor.as_ref(),
+            table.info.as_view(), vault_program.info.as_view(), analytics.info.as_view(), rest.first(),
+            casino_core::referral::magic_accounts(&rest),
         )?)
     }
 
@@ -765,6 +774,83 @@ impl Roulette {
             spin_permission.info.as_view(), permission_program.info.as_view(),
             table.info.as_view(), bettors.info.as_view(), bettors_permission.info.as_view(), magic_context.info.as_view(),
             &rest.iter().map(|account| *account.as_view()).collect::<Vec<_>>(),
+        )?)
+    }
+
+    /// The house's task crediting a referrer their cut of a paid-out spin's stake, linking the
+    /// player first when it carries their spin.
+    #[instruction(discriminator = 37)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn credit_referral<'a>(
+        &self,
+        executor: &Account<'a>,
+        house: &mut Account<'a>,
+        spin: &mut Account<'a>,
+        analytics: &mut Account<'a>,
+        ephemeral_vault: &mut Account<'a>,
+        magic_program: &Account<'a>,
+        rest: &Remaining<'a>,
+        args: credit_referral::CreditReferral,
+    ) -> Result<()> {
+        Ok(args.process(
+            executor.info.as_view(), house.info.as_view(), spin.info.as_view(), analytics.info.as_view(),
+            ephemeral_vault.info.as_view(), magic_program.info.as_view(),
+            &rest.iter().map(|account| *account.as_view()).collect::<Vec<_>>(),
+        )?)
+    }
+
+    /// The house's task finding the referrer behind a code an unlinked player's bet named.
+    #[instruction(discriminator = 38)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn link_referral<'a>(
+        &self,
+        executor: &Account<'a>,
+        house: &mut Account<'a>,
+        code: &Account<'a>,
+        spin: &Account<'a>,
+        magic_context: &mut Account<'a>,
+        magic_program: &Account<'a>,
+        args: link_referral::LinkReferral,
+    ) -> Result<()> {
+        Ok(args.process(
+            executor.info.as_view(), house.info.as_view(), code.info.as_view(), spin.info.as_view(),
+            magic_context.info.as_view(), magic_program.info.as_view(),
+        )?)
+    }
+
+    /// Asks the house to pay a referrer what they are owed. Anyone may send it.
+    #[instruction(discriminator = 39)]
+    pub fn claim_referral<'a>(
+        &self,
+        claimer: &Signer<'a>,
+        user: &Account<'a>,
+        house: &mut Account<'a>,
+        spin: &Account<'a>,
+        magic_context: &mut Account<'a>,
+        magic_program: &Account<'a>,
+    ) -> Result<()> {
+        Ok(claim_referral::ClaimReferral.process(
+            claimer.info.as_view(), user.info.as_view(), house.info.as_view(), spin.info.as_view(),
+            magic_context.info.as_view(), magic_program.info.as_view(),
+        )?)
+    }
+
+    /// The house's task paying a referrer what they are owed, into their own ledger.
+    #[instruction(discriminator = 40)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn pay_referral<'a>(
+        &self,
+        executor: &Account<'a>,
+        house: &mut Account<'a>,
+        house_ledger: &mut Account<'a>,
+        spin: &mut Account<'a>,
+        player_ledger: &mut Account<'a>,
+        vault_program: &Account<'a>,
+        analytics: &mut Account<'a>,
+    ) -> Result<()> {
+        Ok(pay_referral::PayReferral.process(
+            executor.info.as_view(), house.info.as_view(), house_ledger.info.as_view(), spin.info.as_view(),
+            player_ledger.info.as_view(), vault_program.info.as_view(), analytics.info.as_view(),
         )?)
     }
 }

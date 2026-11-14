@@ -1,4 +1,5 @@
 use borsh::{BorshDeserialize, BorshSerialize};
+use casino_core::referral::Referrer;
 use casino_core::chain::*;
 use casino_core::{pda, receipt, vault, CoreError};
 
@@ -29,16 +30,19 @@ pub struct SetLayout {
     pub table_id: u64,
     pub version:  u64,
     pub bets:     Vec<PlaceBet>,
+    /// A referral code: read only while the player's spin is not linked yet. Optional, last.
+    pub referrer: Referrer,
 }
 
 /// What `resolve_set_layout` is called back with after the `human` the vault puts first.
-pub fn callback_args(table_id: u64, consenter: &Pubkey, version: u64, down: u64, bets: &[PlaceBet]) -> Result<Vec<u8>, ProgramError> {
-    let mut args = Vec::with_capacity(8 + 32 + 8 + 8 + 4 + bets.len() * 11);
+pub fn callback_args(table_id: u64, consenter: &Pubkey, version: u64, down: u64, bets: &[PlaceBet], referrer: &Referrer) -> Result<Vec<u8>, ProgramError> {
+    let mut args = Vec::with_capacity(8 + 32 + 8 + 8 + 4 + bets.len() * 11 + 32);
     args.extend_from_slice(&table_id.to_le_bytes());
     args.extend_from_slice(consenter.as_ref());
     args.extend_from_slice(&version.to_le_bytes());
     args.extend_from_slice(&down.to_le_bytes());
     bets.serialize(&mut args).map_err(|_| ProgramError::InvalidInstructionData)?;
+    args.extend_from_slice(referrer.bytes());
     Ok(args)
 }
 
@@ -87,7 +91,7 @@ impl SetLayout {
             if head.user != user.address().to_bytes() {
                 return Err(CoreError::Unauthorized.into());
             }
-            if head.status == SpinStatus::Bought as u64 && spin_account.data_len() == Spin::OBSERVED_SIZE {
+            if head.status == SpinStatus::Bought as u64 && Spin::is_observed(spin_account) {
                 let s = Spin::load(spin_account)?;
                 pda::validate(program_id, table_account, &[b"table", &Table::seeds(self.table_id)])?;
                 let open = s.table_id == self.table_id
@@ -119,7 +123,7 @@ impl SetLayout {
             core::cmp::Ordering::Less => vec![receipt::Movement { mint, amount: down - stake, from: 1, to: 0 }],
             core::cmp::Ordering::Equal => vec![],
         };
-        let args = callback_args(self.table_id, wallet.address(), self.version, down, &self.bets)?;
+        let args = callback_args(self.table_id, wallet.address(), self.version, down, &self.bets, &self.referrer)?;
         receipt::create(
             vault_program, house, house_ledger, wallet, receipt_account, ephemeral_vault,
             magic_program, magic_context,
@@ -152,6 +156,8 @@ pub struct ResolveSetLayout {
     /// The stake the request saw down this round, which the receipt's difference is from.
     pub down:      u64,
     pub bets:      Vec<PlaceBet>,
+    /// The referral code the layout named, if any: read only while the spin is not linked.
+    pub referrer:  Referrer,
 }
 
 impl ResolveSetLayout {
@@ -176,7 +182,7 @@ impl ResolveSetLayout {
         rest: &[AccountInfo],
     ) -> ProgramResult {
         place(
-            &Placer { human: self.human, table_id: self.table_id, consenter: self.consenter },
+            &Placer { human: self.human, table_id: self.table_id, consenter: self.consenter, referrer: self.referrer.0 },
             Placing::Set { bets: &self.bets, version: self.version, down: self.down },
             &Felt {
                 vault_authority, config_account, house, spin_account, ephemeral_vault, magic_program, analytics_account,

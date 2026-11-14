@@ -115,13 +115,13 @@ fn a_table_must_be_able_to_take_and_pay_its_own_bets() {
 
 #[test]
 fn a_spin_ends_in_the_floor_s_trailer() {
-    // `[Spin][terms][trailer]`. The floor reads the last 344 bytes of any game's play account, so
-    // the trailer is always last; a spin from before it (480 bytes) or at its first layout (616,
-    // `OBSERVE1`, never read by a floor) is brought to 824 by its next bet, and every reader of the
-    // body and the terms takes any of them.
+    // `[Spin][terms][referral][trailer]`. The floor reads the last 344 bytes of any game's play
+    // account, so the trailer is always last; a spin from before it (480 bytes), at its first
+    // layout (616, `OBSERVE1`, never read by a floor) or from before referrals (824) is brought to
+    // 888 by its next bet, and every reader of the body and the terms takes any of them.
     use roulette::state::spin::{Spin, NO_NUMBER};
-    assert_eq!((Spin::SIZE, Spin::WITH_TERMS, Spin::FIRST_OBSERVED_SIZE, Spin::OBSERVED_SIZE), (408, 480, 616, 824));
-    assert_eq!(Spin::OBSERVED_SIZE - Spin::WITH_TERMS, casino_core::observe::SIZE);
+    assert_eq!((Spin::SIZE, Spin::WITH_TERMS, Spin::FIRST_OBSERVED_SIZE, Spin::PRE_REFERRAL_SIZE, Spin::OBSERVED_SIZE), (408, 480, 616, 824, 888));
+    assert_eq!(Spin::OBSERVED_SIZE - Spin::REFERRAL_AT, casino_core::referral::SIZE + casino_core::observe::SIZE);
     assert_eq!(casino_core::observe::MAGIC, *b"OBSERVE2");
     // Roulette's result, as the floor shows it: the seed, then the pocket.
     let shown = Spin::shown(&[3; 32], 17);
@@ -273,18 +273,18 @@ fn the_floor_reads_the_wheel_and_who_bet_in_a_round_by_offset() {
     assert_eq!(bytes[52..56], 0x0A0B_0C0Du32.to_le_bytes());
     assert_eq!((Phase::Landed as u8, Phase::Betting as u8, Phase::Spinning as u8), (0, 1, 2));
 
-    // The spin, `["spin", wallet]`: its last 344 bytes are the trailer, at 480 of 824. A bet in
+    // The spin, `["spin", wallet]`: its last 344 bytes are the trailer, at 544 of 888. A bet in
     // round N says `round` N (u64 at 24 of the trailer) with a `status` (u8 at 9) other than
     // IDLE: PENDING from its settle, RESULT once the ball lands, SETTLED once paid. A layout taken
     // back whole says IDLE, still at round N; `config_id` (u64 at 32) is the table.
     assert_eq!((offset_of!(Observable, kind), offset_of!(Observable, status)), (8, 9));
     assert_eq!((offset_of!(Observable, round), offset_of!(Observable, config_id), offset_of!(Observable, stake)), (24, 32, 40));
-    assert_eq!(Spin::OBSERVED_SIZE - observe::SIZE, 480);
+    assert_eq!(Spin::OBSERVED_SIZE - observe::SIZE, 544);
     assert_eq!((observe::IDLE, observe::PENDING, observe::RESULT, observe::SETTLED, observe::KIND_ROULETTE), (0, 1, 2, 3, 2));
     let trailer = Observable { status: observe::PENDING, round: 9, config_id: 1, ..Observable::new(observe::KIND_ROULETTE) };
     let mut data = vec![0u8; Spin::OBSERVED_SIZE];
-    data[480..].copy_from_slice(bytemuck::bytes_of(&trailer));
-    assert_eq!((data[480 + 9], &data[480 + 24..480 + 32], &data[480 + 32..480 + 40]), (1, &9u64.to_le_bytes()[..], &1u64.to_le_bytes()[..]));
+    data[544..].copy_from_slice(bytemuck::bytes_of(&trailer));
+    assert_eq!((data[544 + 9], &data[544 + 24..544 + 32], &data[544 + 32..544 + 40]), (1, &9u64.to_le_bytes()[..], &1u64.to_le_bytes()[..]));
 }
 
 mod wire {
@@ -334,7 +334,7 @@ mod wire {
             PlaceBet { kind: SPLIT, a: 0, b: 3, amount: 20_000_000 },
             PlaceBet { kind: STRAIGHT, a: 36, b: 0, amount: 30_000_000 },
         ];
-        let arguments = [&human[..], &callback_args(2, &consenter, &bets).unwrap(), &[0xAA; 16]].concat();
+        let arguments = [&human[..], &callback_args(2, &consenter, &bets, &casino_core::referral::Referrer(None)).unwrap(), &[0xAA; 16]].concat();
         let RouletteInstruction::ResolveBet(bet) = Roulette::instruction(&input(17, &arguments)).unwrap() else {
             panic!("17 did not reach resolve_bet");
         };
