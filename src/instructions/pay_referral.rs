@@ -1,10 +1,11 @@
 use borsh::{BorshDeserialize, BorshSerialize};
 use casino_core::chain::*;
-use casino_core::{pda, referral, vault, CoreError};
+use casino_core::referral;
 
-use crate::constants::ANALYTICS;
+use crate::constants::{ANALYTICS, HOUSE, HOUSE_LEDGER, HOUSE_SEEDS};
 use crate::state::analytics::Analytics;
 use crate::state::spin::Spin;
+use crate::utils::accounts::{require, require_executor, require_player};
 
 /// The house paying a referrer what they are owed. Only its own task fires it: the executor
 /// signs for the house that scheduled it. Nothing owed by the time it fires is nothing to do.
@@ -25,23 +26,18 @@ impl PayReferral {
         vault_program: &AccountInfo,
         analytics_account: &AccountInfo,
     ) -> ProgramResult {
-        let program_id = &crate::ID;
-        let house_bump = pda::validate(program_id, house, &[b"house"])?;
-        referral::require_executor(executor, house)?;
-        if *house_ledger.address() != vault::ledger(house.address()) || *analytics_account.address() != ANALYTICS {
-            return Err(CoreError::InvalidPDA.into());
-        }
+        require(house, &HOUSE)?;
+        require(house_ledger, &HOUSE_LEDGER)?;
+        require(analytics_account, &ANALYTICS)?;
+        require_executor(executor)?;
         let Some(mut section) = Spin::referral(spin_account) else { return Ok(()) };
-        let user = Spin::load(spin_account)?.user;
-        pda::validate(program_id, spin_account, &[b"spin", &user])?;
-        if *player_ledger.address() != vault::ledger(&Pubkey::new_from_array(user)) {
-            return Err(CoreError::InvalidPDA.into());
-        }
+        let user = Pubkey::new_from_array(Spin::load(spin_account)?.user);
+        require_player(&user, spin_account, player_ledger)?;
         let owed = referral::take_owed(&mut section, Analytics::referrals(analytics_account));
         if owed == 0 {
             return Ok(());
         }
         Spin::write_referral(spin_account, &section)?;
-        referral::pay(vault_program, house, house_ledger, player_ledger, &[b"house", &[house_bump]], owed)
+        referral::pay(vault_program, house, house_ledger, player_ledger, HOUSE_SEEDS, owed)
     }
 }

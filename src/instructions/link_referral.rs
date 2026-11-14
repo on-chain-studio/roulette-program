@@ -1,8 +1,9 @@
 use borsh::{BorshDeserialize, BorshSerialize};
 use casino_core::chain::*;
-use casino_core::{pda, referral};
+use casino_core::referral;
 
-use crate::constants::ANALYTICS;
+use crate::constants::{ANALYTICS, HOUSE, HOUSE_SEEDS};
+use crate::utils::accounts::require;
 
 /// Finds the referrer behind a referral code: the house's task, scheduled when an unlinked
 /// player's stake settled naming one. The code is the referrer's player account in any game;
@@ -26,10 +27,9 @@ impl LinkReferral {
         magic_context: &AccountInfo,
         magic_program: &AccountInfo,
     ) -> ProgramResult {
-        let program_id = &crate::ID;
-        let house_bump = pda::validate(program_id, house, &[b"house"])?;
+        require(house, &HOUSE)?;
         referral::link(
-            program_id, executor, house, &[b"house", &[house_bump]], code, spin_account,
+            &crate::ID, executor, house, HOUSE_SEEDS, code, spin_account,
             magic_context, magic_program, b"spin", &ANALYTICS,
             crate::RouletteInstruction::CREDIT_REFERRAL, self.amount, self.generation,
         )

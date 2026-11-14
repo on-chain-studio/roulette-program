@@ -1,12 +1,13 @@
 use borsh::{BorshDeserialize, BorshSerialize};
 use casino_core::admin::close_player_account;
 use casino_core::chain::*;
-use casino_core::{referral, CoreError};
+use casino_core::referral;
 
 use crate::constants::ANALYTICS;
 use crate::error::GameError;
 use crate::state::analytics::Analytics;
 use crate::state::spin::Spin;
+use crate::utils::accounts::require;
 use crate::Roulette;
 
 /// Drops a spin and returns its rent to the house. Admin only — a spin is paid-for, so closing
@@ -32,9 +33,7 @@ impl CloseSpin {
         magic_program: &AccountInfo,
         analytics_account: &AccountInfo,
     ) -> ProgramResult {
-        if *analytics_account.address() != ANALYTICS {
-            return Err(CoreError::InvalidPDA.into());
-        }
+        require(analytics_account, &ANALYTICS)?;
         if let Some(section) = Spin::referral(spin_account) {
             if section.owed > 0 {
                 return Err(GameError::StillOwed.into());

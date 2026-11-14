@@ -9,7 +9,7 @@ use casino_core::Casino;
 
 use crate::constants::{analytics_members, TREASURIES};
 use crate::Roulette;
-use crate::state::analytics::{self, Analytics};
+use crate::state::analytics::Analytics;
 use crate::state::config::{self, Config, INITIAL_TABLES};
 
 /// Creates `["config"]`, the house PDA and `["analytics"]`, and sets the table count. Admin
@@ -19,8 +19,7 @@ use crate::state::config::{self, Config, INITIAL_TABLES};
 /// The house is program-owned so it can be delegated to the rollup: it is the payer inside it,
 /// sponsoring each spin's ephemeral rent and every VRF request. Analytics is delegated the same
 /// way, since the settle callbacks that write it run there; its TEE permission names
-/// `analytics_members()`. Re-run on an analytics account from before the per-mint stakes, while
-/// it is undelegated, it grows the account to make room for them.
+/// `analytics_members()`.
 /// Accounts: [initializer, config, house, analytics, permission, permission_program,
 ///            system_program]
 #[derive(BorshDeserialize, BorshSerialize)]
@@ -92,23 +91,14 @@ impl Initialize {
                 &system_instruction::create_account(
                     initializer.address(),
                     analytics_account.address(),
-                    pda::min_balance(Analytics::REFERRALS_SIZE),
-                    Analytics::REFERRALS_SIZE as u64,
+                    pda::min_balance(Analytics::ACCOUNT_SIZE),
+                    Analytics::ACCOUNT_SIZE as u64,
                     program_id,
                 ),
                 &[initializer.clone(), analytics_account.clone()],
                 &[&[b"analytics", &[analytics_bump]]],
             )?;
-            let a = Analytics::load_mut(analytics_account)?;
-            a.discriminator = analytics::DISCRIMINATOR;
-            a.version = analytics::VERSION;
-        } else if analytics_account.data_len() < Analytics::REFERRALS_SIZE && analytics_account.owned_by(program_id) {
-            // Made before the per-mint stakes or the referral counters: grown in place, the
-            // counters kept. Only while it is home — a delegated copy cannot be resized, and is
-            // left counting without them until it is brought back (undelegate, re-run this,
-            // delegate again).
-            top_up(initializer, analytics_account, system_program, Analytics::REFERRALS_SIZE)?;
-            analytics_account.resize(Analytics::REFERRALS_SIZE)?;
+            Analytics::init(analytics_account)?;
         }
 
         // The TEE permission: counters are the house's books, so only the analytics readers and

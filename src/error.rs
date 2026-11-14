@@ -1,5 +1,5 @@
 //! This game's half of the shared `Custom(n)` space. `casino_core::CoreError` owns 1–3, 5–7 and
-//! 9–11; 4 and 8 are left to each game to name, and 12 up are its own.
+//! 9–11; 4 and 8 are left to each game to name, and 12 up are its own. 17 is not used.
 
 use casino_core::chain::*;
 
@@ -21,8 +21,6 @@ pub enum GameError {
     BettingClosed      = 15,
     /// The round has as many players as one ball may be thrown for.
     TableFull          = 16,
-    /// A spin at a table's round is paid on the table's ball; it cannot draw one of its own.
-    TableSpin          = 17,
     /// A `SetLayout` no newer than the layout the spin already holds for the round: an older
     /// request settling late. Refused, so its receipt moves nothing.
     StaleLayout        = 18,

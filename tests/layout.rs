@@ -4,10 +4,9 @@
 
 use casino_core::chain::ProgramError;
 use roulette::error::GameError;
-use roulette::instructions::request_bet::PlaceBet;
 use roulette::instructions::set_table::SetTable;
 use roulette::state::config::TableConfig;
-use roulette::utils::layout;
+use roulette::utils::layout::{self, PlaceBet};
 use roulette_engine::*;
 
 const SOL: u64 = 1_000_000_000;
@@ -115,13 +114,11 @@ fn a_table_must_be_able_to_take_and_pay_its_own_bets() {
 
 #[test]
 fn a_spin_ends_in_the_floor_s_trailer() {
-    // `[Spin][terms][referral][trailer]`. The floor reads the last 344 bytes of any game's play
-    // account, so the trailer is always last; a spin from before it (480 bytes), at its first
-    // layout (616, `OBSERVE1`, never read by a floor) or from before referrals (824) is brought to
-    // 888 by its next bet, and every reader of the body and the terms takes any of them.
+    // `[Spin][terms][referral][trailer]`, 888 bytes, the one size a spin account has. The floor
+    // reads the last 344 bytes of any game's play account, so the trailer is always last.
     use roulette::state::spin::{Spin, NO_NUMBER};
-    assert_eq!((Spin::SIZE, Spin::WITH_TERMS, Spin::FIRST_OBSERVED_SIZE, Spin::PRE_REFERRAL_SIZE, Spin::OBSERVED_SIZE), (408, 480, 616, 824, 888));
-    assert_eq!(Spin::OBSERVED_SIZE - Spin::REFERRAL_AT, casino_core::referral::SIZE + casino_core::observe::SIZE);
+    assert_eq!((Spin::SIZE, Spin::WITH_TERMS, Spin::REFERRAL_AT, Spin::ACCOUNT_SIZE), (408, 480, 480, 888));
+    assert_eq!(Spin::ACCOUNT_SIZE - Spin::REFERRAL_AT, casino_core::referral::SIZE + casino_core::observe::SIZE);
     assert_eq!(casino_core::observe::MAGIC, *b"OBSERVE2");
     // Roulette's result, as the floor shows it: the seed, then the pocket.
     let shown = Spin::shown(&[3; 32], 17);
@@ -163,7 +160,7 @@ fn the_floor_sees_every_chip_where_it_was_placed() {
 fn a_spin_pays_what_the_engine_says_on_every_pocket() {
     // The payout the receipt names, the books record and the floor is shown, against the engine's.
     use bytemuck::Zeroable;
-    use roulette::instructions::request_collect::payout;
+    use roulette::utils::payout::payout;
     use roulette::state::spin::{Bet, Spin};
     let mut s = Spin::zeroed();
     let layout = [(RED_BET, 0, 0, SOL / 10), (STRAIGHT, 17, 0, SOL / 100), (SPLIT, 0, 2, SOL / 50), (DOZEN, 2, 0, SOL / 20)];
@@ -182,7 +179,7 @@ fn a_spin_pays_what_the_engine_says_on_every_pocket() {
 fn the_wire_discriminators_never_move() {
     // The little-endian u64 an instruction starts with. These are the numbers every client is
     // built against, and the settle and VRF callbacks are registered with — `request_bet` and
-    // `request_collect` hand the vault 17 and 21, `request_reveal` hands the oracle 19, and a
+    // `request_collect` hand the vault 17 and 21, the round's tick hands the oracle 26, and a
     // receipt or a request made before a renumbering would call the wrong instruction back. If
     // this test needs editing, old clients are already broken.
     use roulette::RouletteInstruction as ix;
@@ -202,8 +199,6 @@ fn the_wire_discriminators_never_move() {
     assert_eq!(ix::WITHDRAW_HOUSE, 14);
     assert_eq!(ix::REQUEST_BET, 16);
     assert_eq!(ix::RESOLVE_BET, 17);
-    assert_eq!(ix::REQUEST_REVEAL, 18);
-    assert_eq!(ix::CALLBACK_REVEAL, 19);
     assert_eq!(ix::REQUEST_COLLECT, 20);
     assert_eq!(ix::RESOLVE_COLLECT, 21);
     assert_eq!(ix::ADD_CALLER, 22);
@@ -214,8 +209,6 @@ fn the_wire_discriminators_never_move() {
     assert_eq!(ix::CALLBACK_ROUND, 26);
     assert_eq!(ix::JOIN_TABLE, 27);
     assert_eq!(ix::LEAVE_TABLE, 28);
-    assert_eq!(ix::REQUEST_PULL_BACK, 29);
-    assert_eq!(ix::RESOLVE_PULL_BACK, 30);
     // The house's payout task, named by the ball's callback.
     assert_eq!(ix::PAY_SPIN, 31);
     // The casino floor seats and unseats players by these.
@@ -225,6 +218,11 @@ fn the_wire_discriminators_never_move() {
     // "My layout for this round is X", and its settle.
     assert_eq!(ix::SET_LAYOUT, 35);
     assert_eq!(ix::RESOLVE_SET_LAYOUT, 36);
+    // A referrer's cut: the house's tasks crediting, linking and paying, and the claim.
+    assert_eq!(ix::CREDIT_REFERRAL, 37);
+    assert_eq!(ix::LINK_REFERRAL, 38);
+    assert_eq!(ix::CLAIM_REFERRAL, 39);
+    assert_eq!(ix::PAY_REFERRAL, 40);
 }
 
 #[test]
@@ -279,16 +277,17 @@ fn the_floor_reads_the_wheel_and_who_bet_in_a_round_by_offset() {
     // back whole says IDLE, still at round N; `config_id` (u64 at 32) is the table.
     assert_eq!((offset_of!(Observable, kind), offset_of!(Observable, status)), (8, 9));
     assert_eq!((offset_of!(Observable, round), offset_of!(Observable, config_id), offset_of!(Observable, stake)), (24, 32, 40));
-    assert_eq!(Spin::OBSERVED_SIZE - observe::SIZE, 544);
+    assert_eq!(Spin::ACCOUNT_SIZE - observe::SIZE, 544);
     assert_eq!((observe::IDLE, observe::PENDING, observe::RESULT, observe::SETTLED, observe::KIND_ROULETTE), (0, 1, 2, 3, 2));
     let trailer = Observable { status: observe::PENDING, round: 9, config_id: 1, ..Observable::new(observe::KIND_ROULETTE) };
-    let mut data = vec![0u8; Spin::OBSERVED_SIZE];
+    let mut data = vec![0u8; Spin::ACCOUNT_SIZE];
     data[544..].copy_from_slice(bytemuck::bytes_of(&trailer));
     assert_eq!((data[544 + 9], &data[544 + 24..544 + 32], &data[544 + 32..544 + 40]), (1, &9u64.to_le_bytes()[..], &1u64.to_le_bytes()[..]));
 }
 
 mod wire {
-    use roulette::instructions::request_bet::{callback_args, PlaceBet};
+    use roulette::instructions::request_bet::callback_args;
+    use roulette::utils::layout::PlaceBet;
     use roulette::{Roulette, RouletteInstruction};
     use roulette_engine::{RED_BET, SPLIT, STRAIGHT};
 
@@ -298,7 +297,7 @@ mod wire {
 
     #[test]
     fn the_reserved_and_unused_numbers_reach_nothing() {
-        for unused in [15, 37, 255] {
+        for unused in [15, 18, 19, 29, 30, 41, 255] {
             assert!(Roulette::instruction(&input(unused, &[])).is_err(), "{unused} was answered");
         }
         assert!(Roulette::instruction(&[17, 0, 0, 0]).is_err(), "a short tag was answered");
@@ -358,26 +357,15 @@ mod wire {
     #[test]
     fn the_round_s_answer_and_its_tick_carry_the_round() {
         // The oracle calls 26 with its 32 bytes, then the round the tick asked for, little-endian;
-        // the task calls 25 with the round.
+        // the task calls 25 with the round and the deadline it lands on.
         let arguments = [&[6u8; 32][..], &12u64.to_le_bytes(), &[0xDD; 8]].concat();
         let RouletteInstruction::CallbackRound(answer) = Roulette::instruction(&input(26, &arguments)).unwrap() else {
             panic!("26 did not reach callback_round");
         };
         assert_eq!((answer.args.randomness, answer.args.round), ([6; 32], 12));
-        let RouletteInstruction::Tick(tick) = Roulette::instruction(&input(25, &13u64.to_le_bytes())).unwrap() else {
+        let RouletteInstruction::Tick(tick) = Roulette::instruction(&input(25, &[13u64.to_le_bytes(), 99i64.to_le_bytes()].concat())).unwrap() else {
             panic!("25 did not reach tick");
         };
-        assert_eq!(tick.args.round, 13);
-    }
-
-    #[test]
-    fn the_oracle_s_answer_binds_the_seed_to_the_bet_generation() {
-        // The oracle calls 19 with its 32 bytes, then the args `request_reveal` handed it: the
-        // generation, little-endian.
-        let arguments = [&[5u8; 32][..], &4u64.to_le_bytes(), &[0xCC; 8]].concat();
-        let RouletteInstruction::CallbackReveal(reveal) = Roulette::instruction(&input(19, &arguments)).unwrap() else {
-            panic!("19 did not reach callback_reveal");
-        };
-        assert_eq!((reveal.args.randomness, reveal.args.generation), ([5; 32], 4));
+        assert_eq!((tick.args.round, tick.args.deadline), (13, 99));
     }
 }

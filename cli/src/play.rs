@@ -3,14 +3,15 @@
 //! the spin in the table's round, the table's ball, and the house paying it by itself.
 
 use anyhow::{bail, Result};
-use casino_core::ids::{PERMISSION_PROGRAM, VAULT_PROGRAM, VRF_PROGRAM};
+use casino_core::ids::{PERMISSION_PROGRAM, VAULT_PROGRAM};
 use casino_core::permission;
 use casino_core::referral::Referrer;
-use casino_ops::magicblock::{EPHEMERAL_VAULT, MAGIC_CONTEXT, MAGIC_PROGRAM, SLOT_HASHES, VRF_EPHEMERAL_QUEUE};
-use casino_ops::vault::{self, SYSTEM_PROGRAM};
+use casino_ops::magicblock::{EPHEMERAL_VAULT, MAGIC_CONTEXT, MAGIC_PROGRAM};
+use casino_ops::vault;
 use casino_ops::{sol, Chain, Endpoint, Instruction, Keypair, Player, Pubkey, Signer, Treasury};
-use roulette::instructions::request_bet::{PlaceBet, RequestBet};
-use roulette::instructions::request_collect::payout;
+use roulette::instructions::request_bet::RequestBet;
+use roulette::utils::layout::PlaceBet;
+use roulette::utils::payout::payout;
 use roulette::instructions::resolve_bet::ResolveBet;
 use roulette::instructions::join_table::JoinTable;
 use roulette::instructions::resolve_collect::ResolveCollect;
@@ -20,7 +21,7 @@ use roulette::state::spin::{self, Spin, SpinStatus};
 use roulette::state::table::{Phase, Table};
 use roulette_engine::{DOZEN, RED_BET, STRAIGHT};
 
-use crate::{analytics, bettors_of, config, generated, house, identity, spin_of, table_of, wheel, Roulette};
+use crate::{analytics, bettors_of, config, generated, house, spin_of, table_of, wheel, Roulette};
 
 const BOUGHT: u64 = SpinStatus::Bought as u64;
 const ROLLED: u64 = SpinStatus::Rolled as u64;
@@ -148,18 +149,6 @@ impl Round<'_, '_> {
         bail!("{label} never landed")
     }
 
-    /// Asks the oracle for the ball of a spin bought before tables had rounds, and waits for it to
-    /// land. Its own transaction, so a VRF request that fails unwinds nothing paid for. Asked once:
-    /// a spin already asked for is only waited on.
-    async fn reveal(&self, label: &str) -> Result<Spin> {
-        let request = built(generated::Roulette::request_reveal_instruction(
-            self.user(), house(), spin_of(&self.user()), identity(), VRF_EPHEMERAL_QUEUE, SLOT_HASHES, SYSTEM_PROGRAM,
-            VRF_PROGRAM,
-        ))?;
-        self.player.play(&self.at, &[request]).await?;
-        self.wait(ROLLED, label).await
-    }
-
     async fn collect(&self) -> Result<()> {
         let (user, session) = (self.user(), self.player.session.pubkey());
         let request = built(generated::Roulette::request_collect_instruction(
@@ -194,15 +183,7 @@ impl Round<'_, '_> {
             return Ok(false);
         }
         if spin.status != ROLLED {
-            // A spin at a table's round lands with the table's ball; one from before rounds draws
-            // its own.
-            if spin.round != 0 {
-                self.ball(spin.table_id, "the leftover spin's ball").await?;
-            } else if spin.status == BOUGHT {
-                self.reveal("the leftover spin").await?;
-            } else {
-                self.wait(ROLLED, "the leftover spin's ball").await?;
-            }
+            self.ball(spin.table_id, "the leftover spin's ball").await?;
         }
         self.paid().await?;
         Ok(true)

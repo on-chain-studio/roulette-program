@@ -9,8 +9,8 @@ use casino_core::Casino;
 
 use crate::Roulette;
 
-/// The dev key, `devXX…` since 2026-11-11. casino-core's `DEV_KEY` is still the compromised
-/// `691a…`, which must not read the books: written out here until casino-core moves.
+/// The dev key. Written out here because casino-core's `DEV_KEY` names a compromised key, which
+/// must not read the books.
 pub const DEV_KEY: Pubkey = Pubkey::from_str_const("devXX1gTXh7fNSsbhrcVHGR2qmPnQD6TZRcNaUtxvKp");
 
 /// Who may read the analytics counters on the TEE: the dev key (its token feeds the hosted
@@ -21,27 +21,32 @@ pub const ANALYTICS_READERS: [Pubkey; 2] = [DEV_KEY, OPS_KEY];
 /// The casino floor program. It is top-level over spins, so it must be a member of their permission.
 pub const PRIVATE_CASINO: Pubkey = Pubkey::from_str_const("EzQPZpLj8DccG7M7VCyr9kEm4wFLZi6pDGfxrAsLNz6z");
 
-/// `["analytics"]`, pinned so the referral tasks the house schedules need not derive it.
+// The program's own fixed accounts, written out: an instruction compares the account it is handed
+// with the constant instead of searching for the address, which costs about 4,700 CU a search.
+// `the_fixed_accounts_agree_with_their_derivation` holds each to its seeds.
+
+/// `["config"]`, the shelf.
+pub const CONFIG: Pubkey = Pubkey::from_str_const("En7cpqbHhAHD86bri1TjmkKBYjDxWgvzEpEZk29uCTVT");
+
+/// `["analytics"]`.
 pub const ANALYTICS: Pubkey = Pubkey::from_str_const("HLfmqS1gYRMZ2vKx21Wtg3djZoMbVVf3myFQzP9QKDZ8");
 
-/// `["house"]` and its bump, written out: the ball's callback checks the house it is handed for a
-/// floor publish against these instead of searching for them, which costs about 4,700 CU.
+/// `["house"]`, its bump, the seeds it signs with and its vault ledger.
 pub const HOUSE: Pubkey = Pubkey::from_str_const("3ruv8H1UiA42NxZSneKzM2BNfFhxGV241Ca7QULysDCe");
 pub const HOUSE_BUMP: u8 = 253;
+pub const HOUSE_SEEDS: &[&[u8]] = &[b"house", &[HOUSE_BUMP]];
+pub const HOUSE_LEDGER: Pubkey = Pubkey::from_str_const("EEh5hHBw9CHjaCLooiXa5NECw2zqG4TPRFjrzjaPFjkT");
 
-/// `["identity"]` and its bump, written out like the house: the program's VRF identity, which the
-/// round's task names when it is scheduled and the tick checks rather than searches for.
+/// `["identity"]` and its bump: the program's VRF identity.
 pub const IDENTITY: Pubkey = Pubkey::from_str_const("HzWS4JAyhZESRGdmB7xEsG99JDhthnQ7JDZnkRDwXcin");
 pub const IDENTITY_BUMP: u8 = 253;
 
 /// The signer the rollup's scheduler fires the house's tasks with
-/// (`casino_core::observe::executor(HOUSE)`), written out like the house: a `Tick` or `PaySpin`
-/// it signs is the task's own fire.
+/// (`casino_core::observe::executor(HOUSE)`): an instruction it signs is a task's own fire.
 pub const EXECUTOR: Pubkey = Pubkey::from_str_const("EzEb1h9d5ShE1ub6Jdhr3B8FQrAqZD1kY4LPqYHVUPkk");
 
-/// The oracle queue a table's round asks for its ball on: the rollup's, as every client's reveal
-/// names it. Fixed, because the round's task is scheduled by whoever bets first and must not take
-/// a queue from them; a hand-cranked `Tick` may name another.
+/// The oracle queue a table's round asks for its ball on: the rollup's. Fixed, with the sysvar and
+/// the system program the request names: the house signs it (`round::require_vrf`).
 pub const ORACLE_QUEUE: Pubkey = Pubkey::from_str_const("5hBR571xnXppuCPveTrctfTU7tJLSN94nq7kv7FRK5Tc");
 pub const SLOT_HASHES: Pubkey = Pubkey::from_str_const("SysvarS1otHashes111111111111111111111111111");
 pub const SYSTEM_PROGRAM: Pubkey = Pubkey::from_str_const("11111111111111111111111111111111");
@@ -61,12 +66,26 @@ pub const RESULT_SECS: i64 = 5;
 /// never removes someone the table still counts as sitting at it.
 pub const SEATED_IDLE_SECS: i64 = 240;
 
-
 /// Who the analytics permission names: the program and the vault, which are top-level over the
 /// settles that write the counters, then the analytics readers and the casino floor. `initialize`
 /// creates the permission with these; `sync_analytics_permission` brings a live one back to them.
 pub fn analytics_members() -> Vec<Pubkey> {
     permission::members(&crate::ID, &[ANALYTICS_READERS.as_slice(), &[PRIVATE_CASINO]].concat())
+}
+
+/// Who may read a spin on the rollup besides the program: the vault, called back over it, the
+/// player, and the casino floor that plays on the player's behalf.
+pub fn spin_members(human: &Pubkey) -> Vec<Pubkey> {
+    permission::ephemeral_members(&[*human, PRIVATE_CASINO])
+}
+
+/// Who a table's two private lists (its bettors, who is seated) name besides the program. The
+/// rollup takes a transaction over a private account only from a top-level program its permission
+/// names, and two others write the lists: the vault, over whose settle a bet lists its spin and
+/// refreshes its player, and the casino floor, which seats and unseats players. No player is
+/// named: who bets and who sits stays hidden from everyone at the wheel.
+pub fn list_members() -> Vec<Pubkey> {
+    permission::ephemeral_members(&[PRIVATE_CASINO])
 }
 
 /// Just the house. The whole edge is the zero, so there is no pot to feed.
@@ -91,13 +110,16 @@ mod tests {
         assert!(!Roulette::is_admin(&DEV_KEY), "the dev key is a hot wallet");
         assert!(!Roulette::is_admin(&casino_core::ids::DEV_KEY), "the compromised 691a key");
         assert!(!ANALYTICS_READERS.contains(&casino_core::ids::DEV_KEY), "691a reads nothing");
-        assert!(!Roulette::is_admin(&Pubkey::from_str_const("GqJs9BAtFcxYGB6z1fsSsnnAsMfY7g971pRNKwVsSLuP")), "the old test admin");
     }
 
     #[test]
-    fn the_house_constants_agree_with_their_derivation() {
-        assert_eq!(Pubkey::find_program_address(&[b"house"], &crate::ID), (HOUSE, HOUSE_BUMP));
-        assert_eq!(Pubkey::find_program_address(&[b"identity"], &crate::ID), (IDENTITY, IDENTITY_BUMP));
+    fn the_fixed_accounts_agree_with_their_derivation() {
+        let find = |seed: &[u8]| Pubkey::find_program_address(&[seed], &crate::ID);
+        assert_eq!(find(b"config").0, CONFIG);
+        assert_eq!(find(b"analytics").0, ANALYTICS);
+        assert_eq!(find(b"house"), (HOUSE, HOUSE_BUMP));
+        assert_eq!(find(b"identity"), (IDENTITY, IDENTITY_BUMP));
+        assert_eq!(casino_core::vault::ledger(&HOUSE), HOUSE_LEDGER);
         assert_eq!(casino_core::observe::executor(&HOUSE), EXECUTOR);
     }
 

@@ -13,10 +13,10 @@ use crate::Roulette;
 /// no-op when it already does.
 ///
 /// `initialize` creates the permission once and never touches it again, so a reader list changed
-/// after a deploy reaches the live account only through here. `add_caller` can add the floor but
-/// never take a key out; this is what took the old test admin off devnet's copy. Every member
-/// keeps the plain membership `initialize` gives them: the ACL program's update replaces the
-/// list whole, and the analytics PDA signs it by its seeds, delegated or not.
+/// after a deploy reaches the live account only through here: `add_caller` can add a key but
+/// never take one out. Every member keeps the plain membership `initialize` gives them: the ACL
+/// program's update replaces the list whole, and the analytics PDA signs it by its seeds,
+/// delegated or not.
 /// Accounts: [admin (signer), analytics, permission, permission_program]
 #[derive(BorshDeserialize, BorshSerialize)]
 pub struct SyncAnalyticsPermission;

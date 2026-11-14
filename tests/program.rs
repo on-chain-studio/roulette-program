@@ -18,10 +18,12 @@ use solana_instruction::{error::InstructionError, AccountMeta, Instruction};
 use solana_pubkey::Pubkey;
 
 use roulette::error::GameError;
-use roulette::instructions::request_bet::{PlaceBet, RequestBet};
+use roulette::instructions::request_bet::RequestBet;
 use roulette::instructions::set_table::SetTable;
 use roulette::state::config::{self, Config, TableConfig, INITIAL_TABLES};
 use roulette::state::spin::{self, Bet, Spin, SpinStatus, NO_NUMBER};
+use roulette::state::table::{Bettors, Phase, Table};
+use roulette::utils::layout::PlaceBet;
 use roulette_engine::{RED_BET, STRAIGHT};
 
 const SOL: u64 = 1_000_000_000;
@@ -85,10 +87,6 @@ fn custom(code: u32) -> Result<(), InstructionError> {
     Err(InstructionError::Custom(code))
 }
 
-fn core(error: casino_core::CoreError) -> Result<(), InstructionError> {
-    custom(error as u32)
-}
-
 fn game(error: GameError) -> Result<(), InstructionError> {
     custom(error as u32)
 }
@@ -105,9 +103,9 @@ impl Player {
         Self { user, session: Pubkey::new_unique(), spin: pda(&[b"spin", user.as_ref()]) }
     }
 
-    /// A spin carrying a red bet and a straight-up on 17, at `status` for bet `generation`, at the
-    /// size from before the floor's trailer — a reveal must still land on one. `callbacks.rs`
-    /// runs the trailer.
+    /// A spin carrying a red bet and a straight-up on 17, at `status` for bet `generation`: the
+    /// body and its terms, then the referral section and the floor's trailer left blank —
+    /// `callbacks.rs` runs those.
     fn spin_account(&self, status: SpinStatus, generation: u64) -> Account {
         let mut s = Spin::zeroed();
         s.discriminator = spin::DISCRIMINATOR;
@@ -123,23 +121,29 @@ impl Player {
         s.stake = SOL / 10 + SOL / 100;
         let mut data = bytemuck::bytes_of(&s).to_vec();
         data.extend_from_slice(bytemuck::bytes_of(&table().build_for_test()));
+        data.resize(Spin::ACCOUNT_SIZE, 0);
         owned(data)
-    }
-
-    fn spin_after(&self, accounts: &[(Pubkey, Account)]) -> Spin {
-        let (_, account) = accounts.iter().find(|(k, _)| *k == self.spin).unwrap();
-        *bytemuck::from_bytes::<Spin>(&account.data[..Spin::SIZE])
     }
 }
 
-fn reveal(identity: Pubkey, signed: bool, spin: Pubkey, randomness: [u8; 32], generation: u64) -> Instruction {
-    let mut data = 19u64.to_le_bytes().to_vec();
+/// The oracle's answer for round `round` of table 0, a round nobody bet in: the VRF identity,
+/// the table, the house's three accounts, then the table's list.
+fn answer(round: u64, randomness: [u8; 32]) -> Instruction {
+    let fixed = |k: casino_core::chain::Pubkey| key(k.to_bytes());
+    let mut data = 26u64.to_le_bytes().to_vec();
     data.extend_from_slice(&randomness);
-    data.extend_from_slice(&generation.to_le_bytes());
+    data.extend_from_slice(&round.to_le_bytes());
     Instruction::new_with_bytes(
         program(),
         &data,
-        vec![AccountMeta { pubkey: identity, is_signer: signed, is_writable: false }, AccountMeta::new(spin, false)],
+        vec![
+            AccountMeta::new_readonly(vrf_identity(), true),
+            AccountMeta::new(pda(&[b"table", &0u64.to_le_bytes()]), false),
+            AccountMeta::new(pda(&[b"house"]), false),
+            AccountMeta::new(fixed(casino_core::magicblock::MAGIC_CONTEXT_ID), false),
+            AccountMeta::new_readonly(fixed(casino_core::magicblock::MAGIC_PROGRAM_ID), false),
+            AccountMeta::new(pda(&[b"bettors", &0u64.to_le_bytes()]), false),
+        ],
     )
 }
 
@@ -148,96 +152,26 @@ fn reveal(identity: Pubkey, signed: bool, spin: Pubkey, randomness: [u8; 32], ge
 #[test]
 #[ignore = "needs cargo build-sbf"]
 fn the_pocket_the_chain_lands_is_the_pocket_the_client_derives() {
-    let player = Player::new();
+    // The ball of round 3 in the air at table 0. Every spin in a round is handed the table's
+    // pocket, so the table's is the one to hold against the engine.
+    let mut t = Table::new(0);
+    t.round = 3;
+    t.phase = Phase::Spinning as u8;
+    let mut b = Bettors::new(0);
+    b.round = 3;
     for byte in [0x00u8, 0x5a, 0xa5, 0xff] {
         let randomness = [byte; 32];
-        let result = mollusk().process_instruction(
-            &reveal(vrf_identity(), true, player.spin, randomness, 3),
-            &[(vrf_identity(), wallet()), (player.spin, player.spin_account(SpinStatus::Requested, 3))],
-        );
+        let ix = answer(3, randomness);
+        let mut accounts: Vec<_> = ix.accounts.iter().map(|m| (m.pubkey, wallet())).collect();
+        accounts[1].1 = owned(bytemuck::bytes_of(&t).to_vec());
+        accounts[5].1 = owned(bytemuck::bytes_of(&b).to_vec());
+        let result = mollusk().process_instruction(&ix, &accounts);
         assert_eq!(result.raw_result, Ok(()));
-        let after = player.spin_after(&result.resulting_accounts);
+        let after = *bytemuck::from_bytes::<Table>(&result.resulting_accounts[1].1.data[..Table::SIZE]);
         assert_eq!(after.number, roulette_engine::spin(&randomness), "the chain landed a different pocket");
-        assert_eq!(after.status, SpinStatus::Rolled as u64);
+        assert_eq!(after.phase(), Phase::Landed);
         assert_eq!(after.seed, randomness, "the seed is kept so the pocket can be re-derived");
-        assert_eq!(after.count, 2, "the layout is untouched");
-    }
-}
-
-// ── what the callback refuses ──────────────────────────────────────────────────────────────
-
-#[test]
-#[ignore = "needs cargo build-sbf"]
-fn a_late_answer_for_an_earlier_bet_is_refused() {
-    let player = Player::new();
-    let result = mollusk().process_instruction(
-        &reveal(vrf_identity(), true, player.spin, [1; 32], 2),
-        &[(vrf_identity(), wallet()), (player.spin, player.spin_account(SpinStatus::Requested, 3))],
-    );
-    assert_eq!(result.raw_result, core(casino_core::CoreError::WrongStatus));
-}
-
-#[test]
-#[ignore = "needs cargo build-sbf"]
-fn a_second_callback_for_the_same_bet_is_refused() {
-    let player = Player::new();
-    let result = mollusk().process_instruction(
-        &reveal(vrf_identity(), true, player.spin, [1; 32], 3),
-        &[(vrf_identity(), wallet()), (player.spin, player.spin_account(SpinStatus::Rolled, 3))],
-    );
-    assert_eq!(result.raw_result, core(casino_core::CoreError::WrongStatus));
-}
-
-#[test]
-#[ignore = "needs cargo build-sbf"]
-fn only_the_vrf_identity_may_answer() {
-    let player = Player::new();
-    let stranger = Pubkey::new_unique();
-    let result = mollusk().process_instruction(
-        &reveal(stranger, true, player.spin, [1; 32], 3),
-        &[(stranger, wallet()), (player.spin, player.spin_account(SpinStatus::Requested, 3))],
-    );
-    assert_eq!(result.raw_result, Err(InstructionError::MissingRequiredSignature));
-
-    let result = mollusk().process_instruction(
-        &reveal(vrf_identity(), false, player.spin, [1; 32], 3),
-        &[(vrf_identity(), wallet()), (player.spin, player.spin_account(SpinStatus::Requested, 3))],
-    );
-    assert_eq!(result.raw_result, Err(InstructionError::MissingRequiredSignature));
-}
-
-#[test]
-#[ignore = "needs cargo build-sbf"]
-fn a_callback_aimed_at_a_stranger_s_spin_is_refused() {
-    // The VRF identity signs whatever request named it, so the callback binds itself to the PDA
-    // of the user the spin says it belongs to.
-    let player = Player::new();
-    let elsewhere = Pubkey::new_unique();
-    let result = mollusk().process_instruction(
-        &reveal(vrf_identity(), true, elsewhere, [1; 32], 3),
-        &[(vrf_identity(), wallet()), (elsewhere, player.spin_account(SpinStatus::Requested, 3))],
-    );
-    assert_eq!(result.raw_result, core(casino_core::CoreError::InvalidPDA));
-}
-
-#[test]
-#[ignore = "needs cargo build-sbf"]
-fn only_a_spin_at_this_layout_is_ever_written() {
-    // A zeroed account, another discriminator, another version: none is a spin the reveal may
-    // move along, whatever its status field happens to say.
-    let player = Player::new();
-    let mut zeroed = player.spin_account(SpinStatus::Requested, 3);
-    zeroed.data.iter_mut().for_each(|b| *b = 0);
-    let mut stranger = player.spin_account(SpinStatus::Requested, 3);
-    stranger.data[..8].copy_from_slice(&99u64.to_le_bytes());
-    let mut newer = player.spin_account(SpinStatus::Requested, 3);
-    newer.data[8..16].copy_from_slice(&(spin::VERSION + 1).to_le_bytes());
-    for account in [zeroed, stranger, newer] {
-        let result = mollusk().process_instruction(
-            &reveal(vrf_identity(), true, player.spin, [1; 32], 3),
-            &[(vrf_identity(), wallet()), (player.spin, account)],
-        );
-        assert_eq!(result.raw_result, Err(InstructionError::InvalidAccountData));
+        assert_eq!((after.history[0], after.history_len), (after.number, 1));
     }
 }
 
@@ -372,7 +306,7 @@ fn a_spin_cannot_be_collected_before_the_ball_lands() {
             AccountMeta::new(magic_context, false),
         ],
     );
-    for status in [SpinStatus::Bought, SpinStatus::Requested, SpinStatus::Collected] {
+    for status in [SpinStatus::Bought, SpinStatus::Collected] {
         let result = mollusk().process_instruction(
             &ix,
             &[

@@ -12,7 +12,6 @@
 //! roulette-ops referral [wallet]        a player's referral: who referred them, what they are owed
 //! roulette-ops claim-referral <wallet>   the house pays what the wallet is owed as a referrer
 //! roulette-ops add-caller <key> --treasury house | --seed analytics
-//! roulette-ops seated-permission [id]   a table's seated list's permission up to the program's members
 //! roulette-ops sync-analytics-permission   the analytics permission back to the program's list
 //! roulette-ops upgrade-permissions [player] a spin's permission up to the program's members
 //! ```
@@ -36,8 +35,6 @@ use casino_ops::Player;
 use clap::{Parser, Subcommand};
 use roulette::instructions::close_spin::CloseSpin;
 use roulette::instructions::initialize::Initialize;
-use roulette::instructions::join_table::JoinTable;
-use roulette::instructions::leave_table::LeaveTable;
 use roulette::instructions::set_table::SetTable;
 use roulette::state::analytics::{self as analytics_state, Analytics, Intake};
 use roulette::state::config::{TableConfig, SHOWN_IN_ARCADE, SHOWN_IN_CASINO};
@@ -250,18 +247,6 @@ enum Command {
     /// Brings a player's spin permission up to the members the program names, keeping the ones
     /// it has. Permissionless; rollup. The admin's spin by default.
     UpgradePermissions { player: Option<String> },
-    /// Brings table `id`'s seated list's permission up to the members the program names — the
-    /// vault and the casino floor, which a list made before the floor seated players lacks, so the
-    /// rollup refuses the floor's `SeatPlayer` over it. `add-caller --seed` takes one seed and
-    /// updates a basenet permission; this list's is ephemeral and keyed by `["seated", id]`. So the
-    /// admin sits down and gets up in one transaction: `JoinTable` upgrades the permission in
-    /// place, `LeaveTable` takes the admin off again. A still wheel starts a round by it, which
-    /// stops again after its ball with nobody seated. Rollup; a permission already up to date is
-    /// left as it is.
-    SeatedPermission {
-        #[arg(default_value_t = 0)]
-        id: u64,
-    },
     /// Plays one real spin end to end at the shelf's table at this index: a small layout across
     /// red, a dozen and a straight-up, in the table's round (opening one if none is open), the
     /// table's ball, and the collect.
@@ -507,7 +492,7 @@ async fn main() -> Result<()> {
                 println!("no spin for {user}");
                 return Ok(());
             };
-            match (account.data.len() == Spin::OBSERVED_SIZE).then(|| Referral::read(&account.data, Spin::REFERRAL_AT)).flatten() {
+            match (account.data.len() == Spin::ACCOUNT_SIZE).then(|| Referral::read(&account.data, Spin::REFERRAL_AT)).flatten() {
                 Some(r) => print_referral(&user, &spin_of(&user), &r),
                 None => println!("the spin of {user} is from before referrals: its next bet adds the section"),
             }
@@ -542,18 +527,6 @@ async fn main() -> Result<()> {
             ))?;
             let signature = chain.rollup().await?.send(&[ix], &[&chain.admin]).await?;
             println!("✅ the spin permission of {user} is up to date: {}", short(signature));
-            Ok(())
-        }
-        Command::SeatedPermission { id } => {
-            let join = built(generated::Roulette::join_table_instruction(
-                admin, config(), house(), table_of(id), bettors_of(id), permission::address(&bettors_of(id)), seated_of(id),
-                permission::address(&seated_of(id)), EPHEMERAL_VAULT, MAGIC_PROGRAM, PERMISSION_PROGRAM, MAGIC_CONTEXT,
-                JoinTable { table_id: id },
-            ))?;
-            let leave = built(generated::Roulette::leave_table_instruction(admin, seated_of(id), LeaveTable { table_id: id }))?;
-            let signature = chain.rollup().await?.send(&[join, leave], &[&chain.admin]).await?;
-            let members: Vec<Pubkey> = roulette::utils::round::seated_members();
-            println!("✅ table {id}'s seated permission names the program, {}: {}", members.iter().map(|k| short(*k)).collect::<Vec<_>>().join(", "), short(signature));
             Ok(())
         }
         Command::Play { table, close, wallet, set_layout, referrer } => {

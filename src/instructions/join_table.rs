@@ -1,10 +1,11 @@
 use borsh::{BorshDeserialize, BorshSerialize};
 use casino_core::chain::*;
 use casino_core::magicblock::EPHEMERAL_VAULT_ID;
-use casino_core::{pda, CoreError};
 
+use crate::constants::{CONFIG, HOUSE};
 use crate::state::table::{Bettors, Seated, Table};
 use crate::state::Config;
+use crate::utils::accounts::require;
 use crate::utils::round;
 
 /// A player sits down at a table, or says they are still there. The wheel rolls while anyone is
@@ -16,9 +17,7 @@ use crate::utils::round;
 /// The player is whoever signs — a session key or a wallet. Anyone may sit; what it costs the
 /// house is the wheel turning, which is free on the rollup, and the table holds at most
 /// `MAX_SEATED`.
-/// Accounts: [player (signer), config, house (w), table (w), bettors (w), bettors_permission (w),
-///            seated (w), seated_permission (w), ephemeral_vault (w), magic_program,
-///            permission_program, magic_context (w)]
+/// Accounts: [player (signer), [`Wheel`]'s]
 #[derive(BorshDeserialize, BorshSerialize)]
 pub struct JoinTable {
     pub table_id: u64,
@@ -26,79 +25,57 @@ pub struct JoinTable {
 
 impl JoinTable {
     #[inline(always)]
-    #[allow(clippy::too_many_arguments)]
-    pub fn process(
-        &self,
-        player: &AccountInfo,
-        config_account: &AccountInfo,
-        house: &AccountInfo,
-        table_account: &AccountInfo,
-        bettors_account: &AccountInfo,
-        bettors_permission: &AccountInfo,
-        seated_account: &AccountInfo,
-        seated_permission: &AccountInfo,
-        ephemeral_vault: &AccountInfo,
-        magic_program: &AccountInfo,
-        permission_program: &AccountInfo,
-        magic_context: &AccountInfo,
-    ) -> ProgramResult {
+    pub fn process(&self, player: &AccountInfo, wheel: &Wheel) -> ProgramResult {
         if !player.is_signer() {
             return Err(ProgramError::MissingRequiredSignature);
         }
-        seat(
-            self.table_id, &player.address().to_bytes(), config_account, house, table_account, bettors_account,
-            bettors_permission, seated_account, seated_permission, ephemeral_vault, magic_program, permission_program,
-            magic_context,
-        )
+        wheel.seat(self.table_id, &player.address().to_bytes())
     }
 }
 
-/// Seats `player` at table `table_id`, or refreshes them, and starts the wheel if it stands still:
-/// what `JoinTable` does for whoever signs it, and `SeatPlayer` for the wallet the floor names.
-#[allow(clippy::too_many_arguments)]
-pub fn seat(
-    table_id: u64,
-    player: &[u8; 32],
-    config_account: &AccountInfo,
-    house: &AccountInfo,
-    table_account: &AccountInfo,
-    bettors_account: &AccountInfo,
-    bettors_permission: &AccountInfo,
-    seated_account: &AccountInfo,
-    seated_permission: &AccountInfo,
-    ephemeral_vault: &AccountInfo,
-    magic_program: &AccountInfo,
-    permission_program: &AccountInfo,
-    magic_context: &AccountInfo,
-) -> ProgramResult {
-    let program_id = &crate::ID;
-    if *ephemeral_vault.address() != EPHEMERAL_VAULT_ID {
-        return Err(CoreError::InvalidPDA.into());
-    }
-    pda::validate(program_id, config_account, &[b"config"])?;
-    // Only a table on the shelf.
-    Config::item(config_account, table_id)?;
-    let house_bump = pda::validate(program_id, house, &[b"house"])?;
-    let house_seeds: &[&[u8]] = &[b"house", &[house_bump]];
+/// The accounts a player is seated over: `JoinTable`'s after the player, and the floor's
+/// `SeatPlayer`'s after its house.
+/// Accounts: [config, house (w), table (w), bettors (w), bettors_permission (w), seated (w),
+///            seated_permission (w), ephemeral_vault (w), magic_program, permission_program,
+///            magic_context (w)]
+pub struct Wheel<'x> {
+    pub config_account:     &'x AccountInfo,
+    pub house:              &'x AccountInfo,
+    pub table_account:      &'x AccountInfo,
+    pub bettors_account:    &'x AccountInfo,
+    pub bettors_permission: &'x AccountInfo,
+    pub seated_account:     &'x AccountInfo,
+    pub seated_permission:  &'x AccountInfo,
+    pub ephemeral_vault:    &'x AccountInfo,
+    pub magic_program:      &'x AccountInfo,
+    pub permission_program: &'x AccountInfo,
+    pub magic_context:      &'x AccountInfo,
+}
 
-    round::make_wheel(
-        program_id, table_id, table_account, bettors_account, bettors_permission,
-        Some((seated_account, seated_permission)), house, house_seeds, ephemeral_vault, magic_program,
-        permission_program,
-    )?;
-
-    let now = unix_timestamp()?;
-    Seated::load_mut(seated_account)?.sit(player, now)?;
-
-    let t = Table::load_mut(table_account)?;
-    if t.stopped(now) {
-        let b = Bettors::load_mut(bettors_account)?;
-        let round = t.open(b, now)?;
-        b.arming = round::arms(t.deadline - now);
-        round::schedule_tick(
-            house, house_seeds, magic_context, magic_program, table_account.address(), bettors_account.address(),
-            seated_account.address(), round, t.deadline, now,
+impl Wheel<'_> {
+    /// Seats `player` at table `table_id`, or refreshes them, and starts the wheel if it stands
+    /// still.
+    pub fn seat(&self, table_id: u64, player: &[u8; 32]) -> ProgramResult {
+        require(self.config_account, &CONFIG)?;
+        require(self.house, &HOUSE)?;
+        require(self.ephemeral_vault, &EPHEMERAL_VAULT_ID)?;
+        // Only a table on the shelf.
+        Config::item(self.config_account, table_id)?;
+        round::make_wheel(
+            table_id, self.table_account, self.bettors_account, self.bettors_permission,
+            Some((self.seated_account, self.seated_permission)), self.house, self.ephemeral_vault, self.magic_program,
+            self.permission_program,
         )?;
+
+        let now = unix_timestamp()?;
+        Seated::load_mut(self.seated_account)?.sit(player, now)?;
+        let t = Table::load_mut(self.table_account)?;
+        if t.stopped(now) {
+            round::open(
+                t, Bettors::load_mut(self.bettors_account)?, self.house, self.magic_context, self.magic_program,
+                self.table_account.address(), self.bettors_account.address(), self.seated_account.address(), now,
+            )?;
+        }
+        Ok(())
     }
-    Ok(())
 }

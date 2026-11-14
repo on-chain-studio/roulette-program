@@ -11,17 +11,17 @@
 //! paid on it:
 //!
 //! ```text
-//! RequestBet ─ settle ─▶ layout on the spin (Bought), in the table's round
-//!                        (the first bet opens the round and schedules its Tick)
+//! RequestBet / SetLayout ─ settle ─▶ layout on the spin (Bought), in the table's round
+//!                                    (a bet at a still wheel opens the round and schedules its Tick)
 //! Tick at the deadline ──▶ betting closed (Spinning) ── VRF ──▶ CallbackRound:
 //!                          the ball lands on the table and on every spin in the round (Rolled)
-//! RequestCollect ─ settle ─▶ paid, spin Collected                    (a loss is an empty receipt)
+//! PaySpin, the house's task ──▶ paid, spin Collected                 (a loss moves nothing)
 //! ```
 //!
 //! The whole layout is committed and paid for before the betting closes and the ball is asked
 //! for, and the ball is a single seed nobody has a say in, so there is nothing to choose once it
-//! lands: collecting is the only move left, and anyone may make it. A spin bought before tables
-//! had rounds still draws its own ball (`RequestReveal`, `CallbackReveal`).
+//! lands: the house pays every spin by itself, and a spin its payout missed is collected by
+//! `RequestCollect`, which anyone may send.
 
 use solarium::prelude::*;
 #[cfg(not(target_arch = "wasm32"))]
@@ -33,6 +33,10 @@ use solarium_program::{Account, Remaining, Signer};
 pub use casino_core::admin::*;
 pub use crate::instructions::*;
 
+use crate::instructions::join_table::Wheel;
+use crate::instructions::resolve_bet::Felt;
+use crate::utils::receipt::Request;
+
 pub mod constants;
 pub mod error;
 
@@ -43,8 +47,6 @@ pub mod instructions {
 
     pub mod request_bet;
     pub mod resolve_bet;
-    pub mod request_reveal;
-    pub mod callback_reveal;
     pub mod request_collect;
     pub mod resolve_collect;
 
@@ -55,8 +57,6 @@ pub mod instructions {
     pub mod callback_round;
     pub mod join_table;
     pub mod leave_table;
-    pub mod request_pull_back;
-    pub mod resolve_pull_back;
     pub mod set_layout;
     pub mod pay_spin;
     pub mod seat_player;
@@ -71,15 +71,17 @@ pub mod instructions {
 pub mod state;
 
 pub mod utils {
+    pub mod accounts;
     pub mod layout;
+    pub mod payout;
+    pub mod receipt;
     pub mod round;
 }
 
-// Each discriminator is the little-endian u64 an instruction starts with: dense, append-only,
-// never reused — renumbering would silently repoint old clients. 0 is a no-op (a house
-// withdrawal's receipt calls it back) and 15 is answered by nothing,
-// and the settle and VRF callbacks are called back by these
-// numbers, so they can no more move than the rest.
+// Each discriminator is the little-endian u64 an instruction starts with: append-only and never
+// reused — renumbering would silently repoint a client. 0 is a no-op (a house withdrawal's receipt
+// calls it back); 15, 18, 19, 29 and 30 are answered by nothing. The settle and VRF callbacks are
+// called back by these numbers, so they can no more move than the rest.
 //
 // 1–14 are the same numbers, for the same instructions, as the other games on the shelf: they are
 // all `casino-core`'s, and one set of operator tools (`casino-ops`) drives them all. Accounts are
@@ -88,6 +90,12 @@ pub mod utils {
 // `Signer` stands only where the handler's first check was that very signature, so a refusal
 // still reads MissingRequiredSignature. The callbacks' authorities stay plain accounts: they are
 // checked against a known key, and refused with the game's own error.
+/// The accounts an instruction is handed past its named ones.
+#[cfg(not(target_arch = "wasm32"))]
+fn views(rest: &Remaining) -> Vec<casino_core::chain::AccountInfo> {
+    rest.iter().map(|account| *account.as_view()).collect()
+}
+
 #[program(id = "RoULz5BQKB9A9f2jjoUteTxmBoMwdN5dcbzWr638DvS")]
 impl Roulette {
     #[instruction(discriminator = 1)]
@@ -127,7 +135,7 @@ impl Roulette {
         )?)
     }
 
-    /// Called by the delegation program with its own fixed tag; 3 is kept as it always was.
+    /// Called by the delegation program, by its own fixed tag.
     #[instruction(discriminator = 3, alias = "global:process_undelegation")]
     pub fn undelegate<'a>(
         &self,
@@ -347,8 +355,13 @@ impl Roulette {
         args: request_bet::RequestBet,
     ) -> Result<()> {
         Ok(args.process(
-            wallet.info.as_view(), user.info.as_view(), config.info.as_view(), house.info.as_view(), receipt.info.as_view(), ephemeral_vault.info.as_view(),
-            magic_program.info.as_view(), vault_program.info.as_view(), house_ledger.info.as_view(), magic_context.info.as_view(),
+            &Request {
+                wallet: wallet.info.as_view(), user: user.info.as_view(), house: house.info.as_view(),
+                receipt: receipt.info.as_view(), ephemeral_vault: ephemeral_vault.info.as_view(),
+                magic_program: magic_program.info.as_view(), vault_program: vault_program.info.as_view(),
+                house_ledger: house_ledger.info.as_view(), magic_context: magic_context.info.as_view(),
+            },
+            config.info.as_view(),
         )?)
     }
 
@@ -359,7 +372,7 @@ impl Roulette {
     #[instruction(discriminator = 17)]
     pub fn resolve_bet<'a>(
         &self,
-        receipt: &Account<'a>,
+        _receipt: &Account<'a>,
         vault_authority: &Account<'a>,
         config: &Account<'a>,
         house: &mut Account<'a>,
@@ -376,51 +389,18 @@ impl Roulette {
         rest: &Remaining<'a>,
         args: resolve_bet::ResolveBet,
     ) -> Result<()> {
-        Ok(args.process(
-            receipt.info.as_view(), vault_authority.info.as_view(), config.info.as_view(), house.info.as_view(), spin.info.as_view(),
-            ephemeral_vault.info.as_view(), magic_program.info.as_view(), analytics.info.as_view(),
-            spin_permission.info.as_view(), permission_program.info.as_view(),
-            table.info.as_view(), bettors.info.as_view(), bettors_permission.info.as_view(), magic_context.info.as_view(),
-            &rest.iter().map(|account| *account.as_view()).collect::<Vec<_>>(),
-        )?)
+        Ok(args.process(&Felt {
+            vault_authority: vault_authority.info.as_view(), config_account: config.info.as_view(), house: house.info.as_view(),
+            spin_account: spin.info.as_view(), ephemeral_vault: ephemeral_vault.info.as_view(),
+            magic_program: magic_program.info.as_view(), analytics_account: analytics.info.as_view(),
+            spin_permission: spin_permission.info.as_view(), permission_program: permission_program.info.as_view(),
+            table_account: table.info.as_view(), bettors_account: bettors.info.as_view(),
+            bettors_permission: bettors_permission.info.as_view(), magic_context: magic_context.info.as_view(),
+            rest: &views(rest),
+        })?)
     }
 
-    /// Draws the ball for a spin bought before tables had rounds; a spin at a round is refused.
-    #[instruction(discriminator = 18)]
-    pub fn request_reveal<'a>(
-        &self,
-        user: &Account<'a>,
-        house: &mut Account<'a>,
-        spin: &mut Account<'a>,
-        identity: &Account<'a>,
-        oracle_queue: &mut Account<'a>,
-        slot_hashes: &Account<'a>,
-        system_program: &Account<'a>,
-        vrf_program: &Account<'a>,
-    ) -> Result<()> {
-        Ok(request_reveal::RequestReveal.process(
-            user.info.as_view(), house.info.as_view(), spin.info.as_view(), identity.info.as_view(), oracle_queue.info.as_view(), slot_hashes.info.as_view(),
-            system_program.info.as_view(), vrf_program.info.as_view(),
-        )?)
-    }
-
-    /// The VRF oracle's callback for `request_reveal`. `rest` is the house, the Magic context and
-    /// the Magic program when a station watches the spin, so the house can schedule the floor's
-    /// publish.
-    #[instruction(discriminator = 19)]
-    pub fn callback_reveal<'a>(
-        &self,
-        vrf_identity: &Signer<'a>,
-        spin: &mut Account<'a>,
-        rest: &Remaining<'a>,
-        args: callback_reveal::CallbackReveal,
-    ) -> Result<()> {
-        Ok(args.process(
-            vrf_identity.info.as_view(), spin.info.as_view(),
-            &rest.iter().map(|account| *account.as_view()).collect::<Vec<_>>(),
-        )?)
-    }
-
+    /// Asks the vault to pay a landed spin the house's own payout has not collected.
     #[instruction(discriminator = 20)]
     pub fn request_collect<'a>(
         &self,
@@ -436,17 +416,22 @@ impl Roulette {
         magic_context: &mut Account<'a>,
     ) -> Result<()> {
         Ok(request_collect::RequestCollect.process(
-            user.info.as_view(), house.info.as_view(), spin.info.as_view(), receipt.info.as_view(), ephemeral_vault.info.as_view(),
-            magic_program.info.as_view(), vault_program.info.as_view(), wallet.info.as_view(), house_ledger.info.as_view(),
-            magic_context.info.as_view(),
+            &Request {
+                wallet: wallet.info.as_view(), user: user.info.as_view(), house: house.info.as_view(),
+                receipt: receipt.info.as_view(), ephemeral_vault: ephemeral_vault.info.as_view(),
+                magic_program: magic_program.info.as_view(), vault_program: vault_program.info.as_view(),
+                house_ledger: house_ledger.info.as_view(), magic_context: magic_context.info.as_view(),
+            },
+            spin.info.as_view(),
         )?)
     }
 
-    /// The vault's settle callback for a payout.
+    /// The vault's settle callback for a payout. `rest` is the Magic context, which a referred
+    /// spin's credit is scheduled with.
     #[instruction(discriminator = 21)]
     pub fn resolve_collect<'a>(
         &self,
-        receipt: &Account<'a>,
+        _receipt: &Account<'a>,
         vault_authority: &Account<'a>,
         house: &mut Account<'a>,
         spin: &mut Account<'a>,
@@ -457,9 +442,8 @@ impl Roulette {
         args: resolve_collect::ResolveCollect,
     ) -> Result<()> {
         Ok(args.process(
-            receipt.info.as_view(), vault_authority.info.as_view(), house.info.as_view(), spin.info.as_view(), ephemeral_vault.info.as_view(),
-            magic_program.info.as_view(), analytics.info.as_view(),
-            &rest.iter().map(|account| *account.as_view()).collect::<Vec<_>>(),
+            vault_authority.info.as_view(), house.info.as_view(), spin.info.as_view(), ephemeral_vault.info.as_view(),
+            magic_program.info.as_view(), analytics.info.as_view(), &views(rest),
         )?)
     }
 
@@ -482,7 +466,7 @@ impl Roulette {
         )?)
     }
 
-    /// Permissionless: brings a spin's permission up to the members the program names today.
+    /// Permissionless: brings a spin's permission up to the members the program names.
     #[instruction(discriminator = 23)]
     pub fn upgrade_permissions<'a>(
         &self,
@@ -500,7 +484,7 @@ impl Roulette {
         )?)
     }
 
-    /// Admin: rewrites the analytics permission to exactly the members the program names today.
+    /// Admin: rewrites the analytics permission to exactly the members the program names.
     #[instruction(discriminator = 24)]
     pub fn sync_analytics_permission<'a>(
         &self,
@@ -514,12 +498,11 @@ impl Roulette {
         )?)
     }
 
-    /// The table's round running itself, fired by its tasks at its deadlines only: at the betting
-    /// deadline it closes the betting, asks the VRF for the ball, once, and schedules the result's
-    /// end; at the result's end it opens the next round if anyone is seated and stops the wheel if
-    /// nobody is. Permissionless, so anyone may crank a round whose task was lost. `rest` is the
-    /// table's seated list.
+    /// The round's own task, signed by the house's crank executor: at the betting deadline it
+    /// closes the betting, asks the VRF for the ball, once, and schedules the result's end; at the
+    /// result's end it opens the next round if anyone is seated and stops the wheel if nobody is.
     #[instruction(discriminator = 25)]
+    #[allow(clippy::too_many_arguments)]
     pub fn tick<'a>(
         &self,
         table: &mut Account<'a>,
@@ -532,22 +515,20 @@ impl Roulette {
         slot_hashes: &Account<'a>,
         system_program: &Account<'a>,
         vrf_program: &Account<'a>,
-        rest: &Remaining<'a>,
+        seated: &Account<'a>,
+        executor: &Account<'a>,
         args: tick::Tick,
     ) -> Result<()> {
-        let mut rest = rest.iter().map(|account| *account.as_view());
-        let seated = rest.next();
-        let executor = rest.next();
         Ok(args.process(
             table.info.as_view(), bettors.info.as_view(), house.info.as_view(), magic_context.info.as_view(),
             magic_program.info.as_view(), identity.info.as_view(), oracle_queue.info.as_view(), slot_hashes.info.as_view(),
-            system_program.info.as_view(), vrf_program.info.as_view(), seated.as_ref(), executor.as_ref(),
+            system_program.info.as_view(), vrf_program.info.as_view(), seated.info.as_view(), executor.info.as_view(),
         )?)
     }
 
     /// The VRF oracle's callback for a table's round: the ball lands on the table and on every
     /// spin in the round. `rest` is the house, the Magic context and the Magic program, then the
-    /// round's spins.
+    /// round's spins, then the table's list of them.
     #[instruction(discriminator = 26)]
     pub fn callback_round<'a>(
         &self,
@@ -556,10 +537,7 @@ impl Roulette {
         rest: &Remaining<'a>,
         args: callback_round::CallbackRound,
     ) -> Result<()> {
-        Ok(args.process(
-            vrf_identity.info.as_view(), table.info.as_view(),
-            &rest.iter().map(|account| *account.as_view()).collect::<Vec<_>>(),
-        )?)
+        Ok(args.process(vrf_identity.info.as_view(), table.info.as_view(), &views(rest))?)
     }
 
     /// A player sits down at a table, or says they are still there: the wheel rolls while anyone
@@ -582,10 +560,14 @@ impl Roulette {
         args: join_table::JoinTable,
     ) -> Result<()> {
         Ok(args.process(
-            player.info.as_view(), config.info.as_view(), house.info.as_view(), table.info.as_view(), bettors.info.as_view(),
-            bettors_permission.info.as_view(), seated.info.as_view(), seated_permission.info.as_view(),
-            ephemeral_vault.info.as_view(), magic_program.info.as_view(), permission_program.info.as_view(),
-            magic_context.info.as_view(),
+            player.info.as_view(),
+            &Wheel {
+                config_account: config.info.as_view(), house: house.info.as_view(), table_account: table.info.as_view(),
+                bettors_account: bettors.info.as_view(), bettors_permission: bettors_permission.info.as_view(),
+                seated_account: seated.info.as_view(), seated_permission: seated_permission.info.as_view(),
+                ephemeral_vault: ephemeral_vault.info.as_view(), magic_program: magic_program.info.as_view(),
+                permission_program: permission_program.info.as_view(), magic_context: magic_context.info.as_view(),
+            },
         )?)
     }
 
@@ -600,69 +582,25 @@ impl Roulette {
         Ok(args.process(player.info.as_view(), seated.info.as_view())?)
     }
 
-    /// Takes chips back off the felt while the round still takes bets: a receipt for the
-    /// difference, house → player, settled at once.
-    #[instruction(discriminator = 29)]
-    pub fn request_pull_back<'a>(
-        &self,
-        wallet: &Signer<'a>,
-        user: &Account<'a>,
-        house: &mut Account<'a>,
-        spin: &Account<'a>,
-        table: &Account<'a>,
-        receipt: &mut Account<'a>,
-        ephemeral_vault: &mut Account<'a>,
-        magic_program: &Account<'a>,
-        vault_program: &Account<'a>,
-        house_ledger: &mut Account<'a>,
-        magic_context: &mut Account<'a>,
-        args: request_pull_back::RequestPullBack,
-    ) -> Result<()> {
-        Ok(args.process(
-            wallet.info.as_view(), user.info.as_view(), house.info.as_view(), spin.info.as_view(), table.info.as_view(),
-            receipt.info.as_view(), ephemeral_vault.info.as_view(), magic_program.info.as_view(), vault_program.info.as_view(),
-            house_ledger.info.as_view(), magic_context.info.as_view(),
-        )?)
-    }
-
-    /// The vault's settle callback for chips taken back.
-    #[instruction(discriminator = 30)]
-    pub fn resolve_pull_back<'a>(
-        &self,
-        receipt: &Account<'a>,
-        vault_authority: &Account<'a>,
-        house: &mut Account<'a>,
-        spin: &mut Account<'a>,
-        table: &mut Account<'a>,
-        bettors: &mut Account<'a>,
-        analytics: &mut Account<'a>,
-        ephemeral_vault: &Account<'a>,
-        args: resolve_pull_back::ResolvePullBack,
-    ) -> Result<()> {
-        Ok(args.process(
-            receipt.info.as_view(), vault_authority.info.as_view(), house.info.as_view(), spin.info.as_view(),
-            table.info.as_view(), bettors.info.as_view(), analytics.info.as_view(), ephemeral_vault.info.as_view(),
-        )?)
-    }
-
     /// The house paying a landed spin by itself, fired by the task the ball's callback schedules.
     #[instruction(discriminator = 31)]
+    #[allow(clippy::too_many_arguments)]
     pub fn pay_spin<'a>(
         &self,
         house: &mut Account<'a>,
         house_ledger: &mut Account<'a>,
         spin: &mut Account<'a>,
         player_ledger: &mut Account<'a>,
-        table: &Account<'a>,
         vault_program: &Account<'a>,
         analytics: &mut Account<'a>,
-        rest: &Remaining<'a>,
+        executor: &Account<'a>,
+        magic_context: &mut Account<'a>,
+        magic_program: &Account<'a>,
     ) -> Result<()> {
-        let rest: Vec<_> = rest.iter().map(|account| *account.as_view()).collect();
         Ok(pay_spin::PaySpin.process(
             house.info.as_view(), house_ledger.info.as_view(), spin.info.as_view(), player_ledger.info.as_view(),
-            table.info.as_view(), vault_program.info.as_view(), analytics.info.as_view(), rest.first(),
-            casino_core::referral::magic_accounts(&rest),
+            vault_program.info.as_view(), analytics.info.as_view(), executor.info.as_view(), magic_context.info.as_view(),
+            magic_program.info.as_view(),
         )?)
     }
 
@@ -686,10 +624,14 @@ impl Roulette {
         args: seat_player::SeatPlayer,
     ) -> Result<()> {
         Ok(args.process(
-            floor_house.info.as_view(), config.info.as_view(), house.info.as_view(), table.info.as_view(), bettors.info.as_view(),
-            bettors_permission.info.as_view(), seated.info.as_view(), seated_permission.info.as_view(),
-            ephemeral_vault.info.as_view(), magic_program.info.as_view(), permission_program.info.as_view(),
-            magic_context.info.as_view(),
+            floor_house.info.as_view(),
+            &Wheel {
+                config_account: config.info.as_view(), house: house.info.as_view(), table_account: table.info.as_view(),
+                bettors_account: bettors.info.as_view(), bettors_permission: bettors_permission.info.as_view(),
+                seated_account: seated.info.as_view(), seated_permission: seated_permission.info.as_view(),
+                ephemeral_vault: ephemeral_vault.info.as_view(), magic_program: magic_program.info.as_view(),
+                permission_program: permission_program.info.as_view(), magic_context: magic_context.info.as_view(),
+            },
         )?)
     }
 
@@ -719,8 +661,7 @@ impl Roulette {
 
     /// "My layout for this round is `bets`": one receipt for the difference from what is down
     /// (either way, or none), settled by `resolve_set_layout`. `version` orders a player's layouts
-    /// in a round. Accounts: the player's wallet or session key, then as `request_bet`, then the
-    /// spin and the table (read).
+    /// in a round. Accounts: `request_bet`'s, then the spin and the table (read).
     #[instruction(discriminator = 35)]
     #[allow(clippy::too_many_arguments)]
     pub fn set_layout<'a>(
@@ -740,9 +681,13 @@ impl Roulette {
         args: set_layout::SetLayout,
     ) -> Result<()> {
         Ok(args.process(
-            wallet.info.as_view(), user.info.as_view(), config.info.as_view(), house.info.as_view(), receipt.info.as_view(),
-            ephemeral_vault.info.as_view(), magic_program.info.as_view(), vault_program.info.as_view(),
-            house_ledger.info.as_view(), magic_context.info.as_view(), spin.info.as_view(), table.info.as_view(),
+            &Request {
+                wallet: wallet.info.as_view(), user: user.info.as_view(), house: house.info.as_view(),
+                receipt: receipt.info.as_view(), ephemeral_vault: ephemeral_vault.info.as_view(),
+                magic_program: magic_program.info.as_view(), vault_program: vault_program.info.as_view(),
+                house_ledger: house_ledger.info.as_view(), magic_context: magic_context.info.as_view(),
+            },
+            config.info.as_view(), spin.info.as_view(), table.info.as_view(),
         )?)
     }
 
@@ -751,7 +696,7 @@ impl Roulette {
     #[allow(clippy::too_many_arguments)]
     pub fn resolve_set_layout<'a>(
         &self,
-        receipt: &Account<'a>,
+        _receipt: &Account<'a>,
         vault_authority: &Account<'a>,
         config: &Account<'a>,
         house: &mut Account<'a>,
@@ -768,13 +713,15 @@ impl Roulette {
         rest: &Remaining<'a>,
         args: set_layout::ResolveSetLayout,
     ) -> Result<()> {
-        Ok(args.process(
-            receipt.info.as_view(), vault_authority.info.as_view(), config.info.as_view(), house.info.as_view(), spin.info.as_view(),
-            ephemeral_vault.info.as_view(), magic_program.info.as_view(), analytics.info.as_view(),
-            spin_permission.info.as_view(), permission_program.info.as_view(),
-            table.info.as_view(), bettors.info.as_view(), bettors_permission.info.as_view(), magic_context.info.as_view(),
-            &rest.iter().map(|account| *account.as_view()).collect::<Vec<_>>(),
-        )?)
+        Ok(args.process(&Felt {
+            vault_authority: vault_authority.info.as_view(), config_account: config.info.as_view(), house: house.info.as_view(),
+            spin_account: spin.info.as_view(), ephemeral_vault: ephemeral_vault.info.as_view(),
+            magic_program: magic_program.info.as_view(), analytics_account: analytics.info.as_view(),
+            spin_permission: spin_permission.info.as_view(), permission_program: permission_program.info.as_view(),
+            table_account: table.info.as_view(), bettors_account: bettors.info.as_view(),
+            bettors_permission: bettors_permission.info.as_view(), magic_context: magic_context.info.as_view(),
+            rest: &views(rest),
+        })?)
     }
 
     /// The house's task crediting a referrer their cut of a paid-out spin's stake, linking the
@@ -794,8 +741,7 @@ impl Roulette {
     ) -> Result<()> {
         Ok(args.process(
             executor.info.as_view(), house.info.as_view(), spin.info.as_view(), analytics.info.as_view(),
-            ephemeral_vault.info.as_view(), magic_program.info.as_view(),
-            &rest.iter().map(|account| *account.as_view()).collect::<Vec<_>>(),
+            ephemeral_vault.info.as_view(), magic_program.info.as_view(), &views(rest),
         )?)
     }
 

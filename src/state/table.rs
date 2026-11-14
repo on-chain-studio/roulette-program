@@ -1,5 +1,6 @@
 use bytemuck::{Pod, Zeroable};
 use casino_core::chain::*;
+use casino_core::pda;
 
 use crate::constants::{RESULT_SECS, SEATED_IDLE_SECS, SPIN_SECS};
 use crate::error::GameError;
@@ -103,8 +104,7 @@ pub struct Bettors {
     pub round:         u64,
     pub count:         u32,
     /// 1 while the scheduler's at-once arming fire of the round's task is still to come; 0 once it
-    /// has. The task's next fire is then its landing, which acts for its deadline. Four bytes the
-    /// list always wrote as zero (the top of a `u64` count).
+    /// has. The task's next fire is then its landing, which acts for its deadline.
     pub arming:        u32,
     pub spins:         [[u8; 32]; MAX_BETTORS],
 }
@@ -122,8 +122,8 @@ const _: () = assert!(size_of::<RoundTerms>() == 80);
 
 impl Table {
     pub const SIZE: usize = size_of::<Self>();
-    /// The table and its round's terms after it. A table made before the copy is 120 bytes, and
-    /// grown in place by its next bet.
+    /// The table and its round's terms after it: the size a table is made at, and grown to in
+    /// place if it is ever found shorter (`round::make_wheel`).
     pub const WITH_TERMS: usize = Self::SIZE + size_of::<RoundTerms>();
 
     /// The round's terms, on a table that has room for them.
@@ -210,16 +210,7 @@ impl Table {
 
     /// A copy, for an instruction that only reads the table.
     pub fn read(account: &AccountInfo) -> Result<Self, ProgramError> {
-        if !account.owned_by(&crate::ID) {
-            return Err(ProgramError::IllegalOwner);
-        }
-        let data = account.try_borrow()?;
-        let bytes = data.get(..Self::SIZE).ok_or(ProgramError::InvalidAccountData)?;
-        let t = bytemuck::try_pod_read_unaligned::<Self>(bytes).map_err(|_| ProgramError::InvalidAccountData)?;
-        if t.discriminator != DISCRIMINATOR || t.version != VERSION {
-            return Err(ProgramError::InvalidAccountData);
-        }
-        Ok(t)
+        read(account, DISCRIMINATOR, VERSION)
     }
 }
 
@@ -235,31 +226,44 @@ impl Bettors {
         &self.spins[..(self.count as usize).min(MAX_BETTORS)]
     }
 
-    pub fn load_mut<'a>(account: &AccountInfo) -> Result<&'a mut Self, ProgramError> {
-        cast_mut(account, BETTORS_DISCRIMINATOR, BETTORS_VERSION)
+    /// Lists `spin` for the round, once. Refused when the round has all the players one ball is
+    /// thrown for.
+    pub fn list(&mut self, spin: &Pubkey) -> ProgramResult {
+        let key = spin.to_bytes();
+        if self.listed().contains(&key) {
+            return Ok(());
+        }
+        let at = self.count as usize;
+        if at >= MAX_BETTORS {
+            return Err(GameError::TableFull.into());
+        }
+        self.spins[at] = key;
+        self.count += 1;
+        Ok(())
     }
 
-    /// A copy, for the tick, which only reads the list.
-    pub fn read(account: &AccountInfo) -> Result<Self, ProgramError> {
-        if !account.owned_by(&crate::ID) {
-            return Err(ProgramError::IllegalOwner);
+    /// Takes `spin` off the round's list, if it is on it, keeping the rest in order.
+    pub fn unlist(&mut self, spin: &Pubkey) {
+        let key = spin.to_bytes();
+        let len = self.listed().len();
+        if let Some(at) = self.listed().iter().position(|k| *k == key) {
+            self.spins.copy_within(at + 1..len, at);
+            self.spins[len - 1] = [0; 32];
+            self.count -= 1;
         }
-        let data = account.try_borrow()?;
-        let bytes = data.get(..Self::SIZE).ok_or(ProgramError::InvalidAccountData)?;
-        let b = bytemuck::try_pod_read_unaligned::<Self>(bytes).map_err(|_| ProgramError::InvalidAccountData)?;
-        if b.discriminator != BETTORS_DISCRIMINATOR || b.version != BETTORS_VERSION {
-            return Err(ProgramError::InvalidAccountData);
-        }
-        Ok(b)
+    }
+
+    pub fn load_mut<'a>(account: &AccountInfo) -> Result<&'a mut Self, ProgramError> {
+        cast_mut(account, BETTORS_DISCRIMINATOR, BETTORS_VERSION)
     }
 }
 
 /// `["seated", id]` — who is at the table, private like the bettors' list since each key is a
-/// player's. The wheel rolls while anyone is listed: `JoinTable` or the floor's `SeatPlayer` lists a
-/// player, or refreshes them, and so do the floor's `RefreshPlayer` and a bet whose settle names
-/// the list; `LeaveTable` or the floor's `UnseatPlayer`
-/// takes them off, and a player who has done none of these for [`SEATED_IDLE_SECS`] is no longer
-/// counted. Made by the table's first `JoinTable` or `SeatPlayer`, and kept.
+/// player's. The wheel rolls while anyone is listed: `JoinTable` or the floor's `SeatPlayer` lists
+/// a player, or refreshes them, and so do the floor's `RefreshPlayer` and a bet whose settle names
+/// the list; `LeaveTable` or the floor's `UnseatPlayer` takes them off, and a player who has done
+/// none of these for [`SEATED_IDLE_SECS`] is not counted. Made by the table's first `JoinTable` or
+/// `SeatPlayer`, and kept.
 #[repr(C)]
 #[derive(Pod, Zeroable, Clone, Copy, PartialEq, Debug)]
 pub struct Seated {
@@ -289,16 +293,17 @@ impl Seated {
 
     /// A copy, for the tick, which only reads who is seated.
     pub fn read(account: &AccountInfo) -> Result<Self, ProgramError> {
-        if !account.owned_by(&crate::ID) {
-            return Err(ProgramError::IllegalOwner);
+        read(account, SEATED_DISCRIMINATOR, SEATED_VERSION)
+    }
+
+    /// Table `table_id`'s list at `account`, to write; nothing for a table nobody has sat at,
+    /// which has none yet.
+    pub fn at<'a>(account: &AccountInfo, table_id: u64) -> Result<Option<&'a mut Self>, ProgramError> {
+        pda::validate(&crate::ID, account, &[b"seated", &Table::seeds(table_id)])?;
+        if account.data_len() == 0 {
+            return Ok(None);
         }
-        let data = account.try_borrow()?;
-        let bytes = data.get(..Self::SIZE).ok_or(ProgramError::InvalidAccountData)?;
-        let s = bytemuck::try_pod_read_unaligned::<Self>(bytes).map_err(|_| ProgramError::InvalidAccountData)?;
-        if s.discriminator != SEATED_DISCRIMINATOR || s.version != SEATED_VERSION {
-            return Err(ProgramError::InvalidAccountData);
-        }
-        Ok(s)
+        Self::load_mut(account).map(Some)
     }
 
     fn len(&self) -> usize {
@@ -368,6 +373,19 @@ impl Seated {
 }
 
 /// The account's leading bytes as `T`, if this program owns it and it says it is one.
+/// A copy of the `T` at `account`: this program's, and written as one.
+fn read<T: Pod>(account: &AccountInfo, discriminator: u64, version: u64) -> Result<T, ProgramError> {
+    if !account.owned_by(&crate::ID) {
+        return Err(ProgramError::IllegalOwner);
+    }
+    let data = account.try_borrow()?;
+    let bytes = data.get(..size_of::<T>()).ok_or(ProgramError::InvalidAccountData)?;
+    if bytes[..8] != discriminator.to_le_bytes() || bytes[8..16] != version.to_le_bytes() {
+        return Err(ProgramError::InvalidAccountData);
+    }
+    bytemuck::try_pod_read_unaligned::<T>(bytes).map_err(|_| ProgramError::InvalidAccountData)
+}
+
 fn cast_mut<'a, T: Pod>(account: &AccountInfo, discriminator: u64, version: u64) -> Result<&'a mut T, ProgramError> {
     if !account.owned_by(&crate::ID) {
         return Err(ProgramError::IllegalOwner);
