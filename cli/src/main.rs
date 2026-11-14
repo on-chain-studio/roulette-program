@@ -510,11 +510,9 @@ async fn main() -> Result<()> {
         }
         Command::CloseSpin { player } => {
             let user = key(&player)?;
+            // A spin is private to its player on the TEE, so the admin cannot see one to check for
+            // it: this sends, and the program refuses a spin that is not there.
             let rollup = chain.rollup().await?;
-            if rollup.account(&spin_of(&user)).await?.is_none() {
-                println!("⏭  no spin for {user}");
-                return Ok(());
-            }
             let ix = built(generated::Roulette::close_spin_instruction(admin, house(), spin_of(&user), EPHEMERAL_VAULT, MAGIC_PROGRAM, analytics(), CloseSpin { user }))?;
             match rollup.send(&[ix], &[&chain.admin]).await {
                 Ok(_) => println!("✅ the spin of {user} is closed, its rent back with the house"),
