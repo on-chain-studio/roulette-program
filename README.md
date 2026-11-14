@@ -18,20 +18,32 @@ analytics and signs nothing.
 
 ## The game
 
-Single-zero roulette at a shared wheel: one wheel per table, one ball per round, and every
+Double-zero (American) roulette at a shared wheel: one wheel per table, one ball per round, and every
 layout bet at the table in that round is paid on it, as at a real table. A player's whole layout —
 up to 16 bets — is staked in one receipt; the round's one VRF seed lands the ball for everyone in
 it. Every bet type a table has is on the layout:
-straight-up, split, street, corner, six-line, the two zero trios, first four, column, dozen, red,
-black, odd, even, 1–18 and 19–36. A winning bet returns its stake × 36 / numbers covered, so every
-bet returns exactly 36 stakes across the 37 pockets: **the house edge is the zero, 1/37 (2.7%), on
-every bet**, and no bet type is shaded beyond it.
+straight-up, split, street, corner, six-line, the three zero trios (0-1-2, 0-00-2, 00-2-3), first
+four (0-1-2-3), column, dozen, red, black, odd, even, 1–18 and 19–36. 00 is pocket 37, a straight-up
+of its own, and splits with 0, 2 and 3 (0-3 is not on the felt). A winning bet returns its stake ×
+36 / numbers covered, so every bet returns exactly 36 stakes across the 38 pockets: **the house edge
+is the two zeros, 2/38 (5.26%), on every bet**, and no bet type is shaded beyond it. The second
+zero is what pays the referrers their 1% (see *Referrals*); the wheel is the American order, 00
+opposite 0.
+
+## Referrals
+
+As on the other games (casino-core's `docs/referrals.md`): a bet may name a code — any game's
+player account — and the house's tasks link the spin to it. A linked spin's referrer is credited
+**1% of the stake that rode the ball** — the layout's final total, once — as the spin is paid out,
+by the house's own payout or by a collect, never per bet piece. SOL tables only. The referrer
+claims what they are owed (`claim_referral`, 39), the house's task pays it (`pay_referral`, 40);
+a spin still owed cannot be closed.
 
 `engine/` (`roulette-engine`) is the whole rule set — what a bet covers, the pocket a seed lands on,
 what a layout returns — shared by the program and every client, integer arithmetic throughout. On
 wasm32 it exports a buffer and two calls over it (`spin_buffer`, `layout_buffer`; `no-abi` leaves
 them out for a binary linking several engines). `engine/vectors.json` is the parity file a client
-pins itself to — 64 seeds and their pockets, seven layouts across every bet type with their payout
+pins itself to — 64 seeds and their pockets, eight layouts across every bet type (one all on the double zero) with their payout
 on every pocket — written by `cargo run --example vectors` and held to the engine by
 `engine/tests/vectors.rs`.
 
@@ -57,7 +69,7 @@ end, and a table with no chip is refused. `scripts/tables.json`:
 | `["analytics"]` | Lifetime counters, written only by settle callbacks: SOL taken in, spins placed and collected per table, payouts per mint, and (after them, on an account made or grown since) stakes per mint. Delegated; its TEE permission names the program, the vault, the analytics readers (dev and ops keys) and the casino floor. |
 | `["table", id]` | The wheel at table `id` (the shelf index): its round, whether it takes bets and until when, the last ball (number and seed) and the 32 numbers before it. **Public**, ephemeral, made by the table's first bet and kept, the house sponsoring it. Never who bet. |
 | `["bettors", id]` | The spins in the table's round, at most 12, which the round's VRF callback lands the ball on. **Private** (ephemeral, its permission names the vault and the casino floor), since a spin's address is derived from its player's wallet. Reset by each round's first bet. |
-| `["spin", user]` | The player's spin, **ephemeral** and reused: created by the first stake's settle callback, marked collected by the payout's. Carries its layout, its table's terms copied at purchase, a generation, the table's round it joined (a `u32` at byte 116, where every spin before rounds wrote zeros: 0 is a spin from before), the seed and the pocket, and ends in the casino floor's trailer: `[Spin 408][terms 72][trailer 344]`, 824 bytes. **Private**: its TEE permission names the player, the vault and the casino floor. Its head (up to `generation`) never moves; a spin left at another size — 480 bytes from before the trailer, 616 from the trailer's first layout — is resized in place by the next bet, the house sponsoring the difference. |
+| `["spin", user]` | The player's spin, **ephemeral** and reused: created by the first stake's settle callback, marked collected by the payout's. Carries its layout, its table's terms copied at purchase, a generation, the table's round it joined (a `u32` at byte 116, where every spin before rounds wrote zeros: 0 is a spin from before), the seed and the pocket, its referral section, and ends in the casino floor's trailer: `[Spin 408][terms 72][referral 64][trailer 344]`, 888 bytes. **Private**: its TEE permission names the player, the vault and the casino floor. Its head (up to `generation`) never moves; a spin left at another size — 480 bytes from before the trailer, 616 from the trailer's first layout, 824 from before referrals (its trailer kept) — is resized in place by the next bet, the house sponsoring the difference. |
 
 ## The flow
 
@@ -232,25 +244,30 @@ Little-endian u64 discriminators, append-only; `tests/layout.rs` pins every one.
 | 1 | `initialize` |
 | 2–4, 6, 8–14 | casino-core's shared admin instructions, the same numbers on every game |
 | 5 | `set_table` |
-| 7 | `close_spin` |
+| 7 | `close_spin` — admin; takes the analytics after the Magic program, refuses a spin still owed referral earnings (`StillOwed`, 20) |
 | 16, 17 | `request_bet`, `resolve_bet` (the vault's settle callback; joins the table's round; a floor station may follow its accounts) |
 | 18, 19 | `request_reveal`, `callback_reveal` — only for a spin from before rounds (`round` 0); a spin at a round is refused (the VRF oracle's callback; the house, the Magic context and program follow the spin when a station watches) |
-| 20, 21 | `request_collect`, `resolve_collect` (the vault's settle callback) |
+| 20, 21 | `request_collect`, `resolve_collect` (the vault's settle callback; the Magic context after its accounts lets it schedule a linked spin's referral credit) |
 | 22 | `add_caller` — admin; casino-core's, adds a caller to a ledger's or a PDA's permission |
 | 23 | `upgrade_permissions` — permissionless; a spin's permission up to the program's members |
 | 24 | `sync_analytics_permission` — admin; the analytics permission to exactly the program's members |
 | 25 | `tick` `{ round: u64 }` — permissionless; the round's task. Accounts: table (w), bettors, house (w), Magic context (w), Magic program, identity `["identity"]`, oracle queue (w), slot hashes, system program, VRF program |
 | 26 | `callback_round` `{ randomness: [u8; 32], round: u64 }` — the VRF oracle's callback for a round. Accounts: VRF identity (s), table (w), house (w), Magic context (w), Magic program, then the round's spins (w) |
 
+| 37 | `credit_referral` — the house's task: credits a referrer their cut |
+| 38 | `link_referral` — the house's task: links a spin to the code its bet named |
+| 39 | `claim_referral` — the referrer (or an admin for them) asks for what they are owed |
+| 40 | `pay_referral` — the house's task: pays a claim into the referrer's ledger |
+
 0 and 15 answer nothing.
 
 `resolve_bet` (17) takes, after `permission_program`: the table `["table", id]` (w), the bettors
 `["bettors", id]` (w), the bettors' permission (the ACL program's PDA for it, w) and the Magic
-context (w) — then the floor station, if any. Its arguments, and `request_bet`'s, are unchanged.
+context (w) — then the floor station, if any. Its arguments, and `request_bet`'s, end in the referral code (`Option<[u8; 32]>`), as do `set_layout`'s and its settle's.
 
 ## Build, test, operate
 
-Builds are reproducible only with the lockfiles: casino-core is pinned by `Cargo.lock` (e55d20d),
+Builds are reproducible only with the lockfiles: casino-core is pinned by `Cargo.lock` (e936b61),
 not by the manifests (see `Cargo.toml` for why). Inside `~/dev/on-chain-studio` the workspace's
 `.cargo/config.toml` swaps every on-chain-studio dependency for the checkout next door and rewrites
 the lockfiles — fine for testing, never for a deploy and never to commit.
@@ -324,7 +341,8 @@ build it.
 ```sh
 cargo run -- setup                       # initialize, open + float the house ledger, delegate (admin)
 cargo run -- publish | verify | shelf    # the sheet onto the shelf, and back
-cargo run -- play [table] [--wallet k] [--close]   # one real spin end to end on devnet, in the table's round
+cargo run -- play [table] [--wallet k] [--close] [--set-layout] [--referrer code]   # one real spin end to end on devnet, in the table's round
+cargo run -- referral [wallet] | claim-referral <wallet>   # a player's referral section; claim what a referrer is owed
 cargo run -- analytics | spin [player] | status | table [id]
 cargo run -- tick [id]                   # anyone: crank a table's round whose task has run out
 cargo run -- add-caller <key> --treasury house | --seed <pda seed>        # admin
