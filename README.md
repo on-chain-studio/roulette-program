@@ -6,7 +6,7 @@ whole wire interface), and bytemuck state. Everything below the game is `../casi
 and its receipts, MagicBlock's delegation, ephemeral accounts, TEE permissions, tasks and VRF, the
 config shelf, referrals, and the admin instructions 2–4, 6, 8–14 and `add_caller`.
 
-Program id: `RoULz5BQKB9A9f2jjoUteTxmBoMwdN5dcbzWr638DvS` — **live on devnet**, upgrade authority
+Program id: `roULPZup65qGoWNTNz3zinCeGei2mFg9Mvs3txXtPGn` — **live on devnet**, upgrade authority
 `devkDCABaxVfBw2MVzhU4FtnZeG48p7n2HadUeEKAr5`. Its keypair, and the upgrade authority's, live
 outside the repository (`~/keys`). The admin is the ops key alone (`casino_core::ids::OPS_ONLY`);
 the dev key (`constants::DEV_KEY`) reads the analytics and signs nothing.
@@ -217,9 +217,9 @@ watched spins pass 200,000. The publish is to become one per round, on the floor
 
 ```sh
 cargo build-sbf -- --locked
-solana program deploy target/deploy/roulette.so --program-id RoULz5BQKB9A9f2jjoUteTxmBoMwdN5dcbzWr638DvS \
+solana program deploy target/deploy/roulette.so --program-id roULPZup65qGoWNTNz3zinCeGei2mFg9Mvs3txXtPGn \
   --upgrade-authority ~/keys/devkDCABaxVfBw2MVzhU4FtnZeG48p7n2HadUeEKAr5.json -u devnet
-solana program dump RoULz5BQKB9A9f2jjoUteTxmBoMwdN5dcbzWr638DvS /tmp/live.so -u devnet   # then cmp: equal up to the build's length
+solana program dump roULPZup65qGoWNTNz3zinCeGei2mFg9Mvs3txXtPGn /tmp/live.so -u devnet   # then cmp: equal up to the build's length
 ```
 
 `roulette-ops where` compares the build with what basenet, the TEE and the public rollup report.

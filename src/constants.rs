@@ -26,24 +26,24 @@ pub const PRIVATE_CASINO: Pubkey = Pubkey::from_str_const("EzQPZpLj8DccG7M7VCyr9
 // `the_fixed_accounts_agree_with_their_derivation` holds each to its seeds.
 
 /// `["config"]`, the shelf.
-pub const CONFIG: Pubkey = Pubkey::from_str_const("En7cpqbHhAHD86bri1TjmkKBYjDxWgvzEpEZk29uCTVT");
+pub const CONFIG: Pubkey = Pubkey::from_str_const("3EqnNjR49Lpf7VeuhBgja9SXFeWdwmPsAjhCo1m2h6WB");
 
 /// `["analytics"]`.
-pub const ANALYTICS: Pubkey = Pubkey::from_str_const("HLfmqS1gYRMZ2vKx21Wtg3djZoMbVVf3myFQzP9QKDZ8");
+pub const ANALYTICS: Pubkey = Pubkey::from_str_const("Cyq3h7s6P5y8VkmhbFDU77Eo2heX6SzcQ2fuJ1qRyNB7");
 
 /// `["house"]`, its bump, the seeds it signs with and its vault ledger.
-pub const HOUSE: Pubkey = Pubkey::from_str_const("3ruv8H1UiA42NxZSneKzM2BNfFhxGV241Ca7QULysDCe");
+pub const HOUSE: Pubkey = Pubkey::from_str_const("6tUq481avL54kVnfujn1Zt6jV2sNijssda1tmomxQ8kY");
 pub const HOUSE_BUMP: u8 = 253;
 pub const HOUSE_SEEDS: &[&[u8]] = &[b"house", &[HOUSE_BUMP]];
-pub const HOUSE_LEDGER: Pubkey = Pubkey::from_str_const("EEh5hHBw9CHjaCLooiXa5NECw2zqG4TPRFjrzjaPFjkT");
+pub const HOUSE_LEDGER: Pubkey = Pubkey::from_str_const("Ap1bfuh4611cP3eyVB8byQ2RCiZb5tffnq8BP2yDjeNP");
 
 /// `["identity"]` and its bump: the program's VRF identity.
-pub const IDENTITY: Pubkey = Pubkey::from_str_const("HzWS4JAyhZESRGdmB7xEsG99JDhthnQ7JDZnkRDwXcin");
-pub const IDENTITY_BUMP: u8 = 253;
+pub const IDENTITY: Pubkey = Pubkey::from_str_const("4BxzduaJjyoJTLHkVak2aL9sNMASSRnuidfPFcMiDgxK");
+pub const IDENTITY_BUMP: u8 = 252;
 
 /// The signer the rollup's scheduler fires the house's tasks with
 /// (`casino_core::observe::executor(HOUSE)`): an instruction it signs is a task's own fire.
-pub const EXECUTOR: Pubkey = Pubkey::from_str_const("EzEb1h9d5ShE1ub6Jdhr3B8FQrAqZD1kY4LPqYHVUPkk");
+pub const EXECUTOR: Pubkey = Pubkey::from_str_const("Bd7Lm7t3km5n8nvhQQLsTTTggq8iLBwub7abvDyNT8jX");
 
 /// The oracle queue a table's round asks for its ball on: the rollup's. Fixed, with the sysvar and
 /// the system program the request names: the house signs it (`round::require_vrf`).

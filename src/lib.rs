@@ -96,7 +96,7 @@ fn views(rest: &Remaining) -> Vec<casino_core::chain::AccountInfo> {
     rest.iter().map(|account| *account.as_view()).collect()
 }
 
-#[program(id = "RoULz5BQKB9A9f2jjoUteTxmBoMwdN5dcbzWr638DvS")]
+#[program(id = "roULPZup65qGoWNTNz3zinCeGei2mFg9Mvs3txXtPGn")]
 impl Roulette {
     #[instruction(discriminator = 1)]
     pub fn initialize<'a>(
