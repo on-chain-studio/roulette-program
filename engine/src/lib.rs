@@ -62,11 +62,10 @@ pub const STREET: u8 = 2;
 pub const CORNER: u8 = 3;
 /// `a`: the first number of the two rows (1, 4, … 31).
 pub const SIX_LINE: u8 = 4;
-/// `a`: 1 for 0-1-2, 3 for 00-2-3, 4 for 0-00-2. (2 was single zero's 0-2-3, which is not on
-/// this layout: 00 sits over 3.)
+/// `a`: 1 for 0-1-2, 3 for 00-2-3, 4 for 0-00-2: the three spots where the zeros meet the first
+/// row. 00 sits over 3 and 0 over 1, so there is no 0-2-3 and no 0-1-2-3.
 pub const TRIO: u8 = 5;
-/// 0-1-2-3.
-pub const FIRST_FOUR: u8 = 6;
+// 6 names no bet.
 /// `a`: 1 to 3, the column whose bottom number is `a`.
 pub const COLUMN: u8 = 7;
 /// `a`: 1 to 3 — 1-12, 13-24, 25-36.
@@ -153,7 +152,6 @@ pub fn cover(kind: u8, a: u8, b: u8) -> Option<Cover> {
         TRIO if a == 1 => 1 | 1 << 1 | 1 << 2,
         TRIO if a == 3 => 1 << DOUBLE_ZERO | 1 << 2 | 1 << 3,
         TRIO if a == 4 => 1 | 1 << DOUBLE_ZERO | 1 << 2,
-        FIRST_FOUR => range(0, 3),
         COLUMN if (1..=3).contains(&a) => COLUMN_COVERS[a as usize - 1],
         DOZEN if (1..=3).contains(&a) => range((a - 1) * 12 + 1, a * 12),
         RED_BET => RED_COVER,
@@ -367,7 +365,7 @@ mod tests {
                 }
             }
         }
-        for kind in [FIRST_FOUR, RED_BET, BLACK_BET, ODD, EVEN, LOW, HIGH] {
+        for kind in [RED_BET, BLACK_BET, ODD, EVEN, LOW, HIGH] {
             spots.push((kind, 0, 0));
         }
         spots
@@ -442,8 +440,8 @@ mod tests {
         assert_eq!(returns(&bet(SPLIT, 0, DOUBLE_ZERO), DOUBLE_ZERO), Some(18_000));
         assert_eq!(returns(&bet(TRIO, 3, 0), DOUBLE_ZERO), Some(12_000));
         assert_eq!(returns(&bet(TRIO, 4, 0), 0), Some(12_000));
-        assert_eq!(returns(&bet(FIRST_FOUR, 0, 0), 0), Some(9_000));
-        assert_eq!(returns(&bet(FIRST_FOUR, 0, 0), DOUBLE_ZERO), Some(0));
+        assert_eq!(cover(6, 0, 0), None, "no 0-1-2-3 on a double-zero layout");
+        assert_eq!(cover(TRIO, 2, 0), None, "nor 0-2-3");
     }
 
     #[test]
@@ -456,7 +454,6 @@ mod tests {
         assert_eq!(cover(EVEN, 0, 0), Some(of(&|n| n > 0 && n % 2 == 0)));
         assert_eq!(cover(LOW, 0, 0), Some(of(&|n| (1..=18).contains(&n))));
         assert_eq!(cover(HIGH, 0, 0), Some(of(&|n| n >= 19)));
-        assert_eq!(cover(FIRST_FOUR, 0, 0), Some(of(&|n| n <= 3)));
         for a in 1..=3u8 {
             assert_eq!(cover(COLUMN, a, 0), Some(of(&|n| n > 0 && n % 3 == a % 3)));
             assert_eq!(cover(DOZEN, a, 0), Some(of(&|n| n > 12 * (a - 1) && n <= 12 * a)));

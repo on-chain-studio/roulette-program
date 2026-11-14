@@ -173,16 +173,17 @@ pub(crate) fn place(who: &Placer, placing: Placing, f: &Felt) -> ProgramResult {
             if seen != down_stake {
                 return Err(GameError::LayoutMoved.into());
             }
+            let merged = layout::merge(&[], bets)?;
             if let Some(d) = down {
                 // Less on the felt, or the same rearranged, moves nothing from the player, so the
                 // vault proved no consent: only the player, or the key that placed this bet.
-                let total = layout::chips(&terms, bets).unwrap_or(0);
+                let total = merged.iter().fold(0u64, |sum, bet| sum.saturating_add(bet.amount));
                 let key = who.consenter.to_bytes();
                 if total <= d.stake && key != who.human.to_bytes() && key != d.consenter {
                     return Err(CoreError::Unauthorized.into());
                 }
             }
-            (layout::merge(&[], bets)?, version)
+            (merged, version)
         }
     };
 
