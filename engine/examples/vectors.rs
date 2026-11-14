@@ -38,7 +38,14 @@ fn layouts() -> Vec<(&'static str, Vec<Wager>)> {
         ("straight up on 17", vec![bet(STRAIGHT, 17, 0, 1)]),
         (
             "the zero, every way",
-            vec![bet(STRAIGHT, 0, 0, 1), bet(SPLIT, 0, 1, 1), bet(SPLIT, 0, 3, 2), bet(TRIO, 1, 0, 1), bet(TRIO, 2, 0, 1), bet(FIRST_FOUR, 0, 0, 3)],
+            vec![bet(STRAIGHT, 0, 0, 1), bet(SPLIT, 0, 1, 1), bet(SPLIT, 0, 2, 2), bet(TRIO, 1, 0, 1), bet(FIRST_FOUR, 0, 0, 3)],
+        ),
+        (
+            "the double zero, every way",
+            vec![
+                bet(STRAIGHT, DOUBLE_ZERO, 0, 1), bet(SPLIT, 0, DOUBLE_ZERO, 1), bet(SPLIT, 2, DOUBLE_ZERO, 2),
+                bet(SPLIT, 3, DOUBLE_ZERO, 1), bet(TRIO, 3, 0, 1), bet(TRIO, 4, 0, 2),
+            ],
         ),
         (
             "inside",

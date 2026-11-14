@@ -1,5 +1,5 @@
-//! The single-zero roulette engine: which numbers a bet covers, the pocket a seed lands on, and
-//! what a layout of bets returns there.
+//! The double-zero (American) roulette engine: which numbers a bet covers, the pocket a seed lands
+//! on, and what a layout of bets returns there.
 //!
 //! The Solana program calls this crate; the client runs it as well. Both must land the same pocket
 //! from the same seed and pay a layout the same lamports, or a player watches one spin and is paid
@@ -7,11 +7,12 @@
 //!
 //! ## The rules
 //!
-//! Thirty-seven pockets, 0 to 36. A bet covers a set of them and, when the ball lands in that set,
-//! returns its stake times `36 / covered`: a straight-up number returns 36×, red returns 2×. The
-//! house edge is the zero — 1/37 of every stake, on every bet — and no bet type is shaded beyond it.
-//! Zero loses every outside bet; only the bets that cover it (straight-up, the 0 splits, the trios
-//! and the first four) can win on it.
+//! Thirty-eight pockets: 0, 00 and 1 to 36. 00 is pocket [`DOUBLE_ZERO`], 37, in every encoding
+//! here. A bet covers a set of pockets and, when the ball lands in that set, returns its stake times
+//! `36 / covered`: a straight-up number returns 36×, red returns 2×. The house edge is the two
+//! zeros — 2/38 of every stake, on every bet — and no bet type is shaded beyond it. The zeros lose
+//! every outside bet; only the bets that cover them (straight-ups, their splits, the trios and the
+//! first four) can win on them.
 
 #![cfg_attr(not(feature = "std"), no_std)]
 
@@ -25,8 +26,11 @@ fn panic(_: &core::panic::PanicInfo) -> ! {
 
 pub use casino_core::rng::Rng;
 
-/// Pockets on the wheel: 0 to 36.
-pub const POCKETS: u8 = 37;
+/// Pockets on the wheel: 0 to 36, and 00.
+pub const POCKETS: u8 = 38;
+
+/// 00, as every pocket, cover and bet here names it.
+pub const DOUBLE_ZERO: u8 = 37;
 
 /// What a winning bet returns per lamport staked, times the numbers it covers. A bet covering `n`
 /// numbers returns `stake × RETURN / n` — the stake included.
@@ -38,18 +42,19 @@ pub const MAX_BETS: usize = 16;
 /// The red numbers. Every other number from 1 to 36 is black; zero is neither.
 pub const RED: [u8; 18] = [1, 3, 5, 7, 9, 12, 14, 16, 18, 19, 21, 23, 25, 27, 30, 32, 34, 36];
 
-/// The pockets in the order they sit around a single-zero wheel, clockwise from zero. Not read by
-/// anything here — the pocket is drawn by number — but it is what a wheel is drawn from.
-pub const WHEEL: [u8; 37] = [
-    0, 32, 15, 19, 4, 21, 2, 25, 17, 34, 6, 27, 13, 36, 11, 30, 8, 23, 10, 5, 24, 16, 33, 1, 20, 14, 31,
-    9, 22, 18, 29, 7, 28, 12, 35, 3, 26,
+/// The pockets in the order they sit around an American wheel, clockwise from zero, 00 directly
+/// opposite it. Not read by anything here — the pocket is drawn by number — but it is what a wheel
+/// is drawn from.
+pub const WHEEL: [u8; 38] = [
+    0, 28, 9, 26, 30, 11, 7, 20, 32, 17, 5, 22, 34, 15, 3, 24, 36, 13, 1, DOUBLE_ZERO, 27, 10, 25, 29, 12, 8,
+    19, 31, 18, 6, 21, 33, 16, 4, 23, 35, 14, 2,
 ];
 
 // What a bet is, as one byte. Dense and append-only: the program stores these on a spin, so a
 // renumbering would repoint every open bet.
-/// `a`: the number.
+/// `a`: the number, 00 as 37.
 pub const STRAIGHT: u8 = 0;
-/// `a < b`, side by side on the layout, or 0 with 1, 2 or 3.
+/// `a < b`, side by side on the layout: 0 with 1, 2 or 00; 00 with 2 or 3.
 pub const SPLIT: u8 = 1;
 /// `a`: the first number of the row of three (1, 4, … 34).
 pub const STREET: u8 = 2;
@@ -57,7 +62,8 @@ pub const STREET: u8 = 2;
 pub const CORNER: u8 = 3;
 /// `a`: the first number of the two rows (1, 4, … 31).
 pub const SIX_LINE: u8 = 4;
-/// `a`: 1 for 0-1-2, 2 for 0-2-3.
+/// `a`: 1 for 0-1-2, 3 for 00-2-3, 4 for 0-00-2. (2 was single zero's 0-2-3, which is not on
+/// this layout: 00 sits over 3.)
 pub const TRIO: u8 = 5;
 /// 0-1-2-3.
 pub const FIRST_FOUR: u8 = 6;
@@ -127,9 +133,12 @@ fn is_red(n: u8) -> bool {
 /// definition of the layout: the program refuses any bet it returns `None` for.
 pub fn cover(kind: u8, a: u8, b: u8) -> Option<Cover> {
     let c = match kind {
-        STRAIGHT if a <= 36 => 1 << a,
-        SPLIT if a < b && b <= 36 => {
-            let zero = a == 0 && b <= 3;
+        STRAIGHT if a <= DOUBLE_ZERO => 1 << a,
+        SPLIT if a < b && b <= DOUBLE_ZERO => {
+            let zero = (a == 0 && matches!(b, 1 | 2 | DOUBLE_ZERO)) || (matches!(a, 2 | 3) && b == DOUBLE_ZERO);
+            if b == DOUBLE_ZERO && !zero {
+                return None;
+            }
             // Up and down the layout, or across a row of three without wrapping into the next.
             let vertical = a > 0 && b == a + 3;
             let across = a > 0 && b == a + 1 && (a - 1) / 3 == (b - 1) / 3;
@@ -141,7 +150,9 @@ pub fn cover(kind: u8, a: u8, b: u8) -> Option<Cover> {
         STREET if (1..=34).contains(&a) && a % 3 == 1 => range(a, a + 2),
         CORNER if (1..=32).contains(&a) && a % 3 != 0 => 1 << a | 1 << (a + 1) | 1 << (a + 3) | 1 << (a + 4),
         SIX_LINE if (1..=31).contains(&a) && a % 3 == 1 => range(a, a + 5),
-        TRIO if a == 1 || a == 2 => 1 | 1 << a | 1 << (a + 1),
+        TRIO if a == 1 => 1 | 1 << 1 | 1 << 2,
+        TRIO if a == 3 => 1 << DOUBLE_ZERO | 1 << 2 | 1 << 3,
+        TRIO if a == 4 => 1 | 1 << DOUBLE_ZERO | 1 << 2,
         FIRST_FOUR => range(0, 3),
         COLUMN if (1..=3).contains(&a) => COLUMN_COVERS[a as usize - 1],
         DOZEN if (1..=3).contains(&a) => range((a - 1) * 12 + 1, a * 12),
@@ -274,7 +285,7 @@ mod wasm_abi {
 
     /// Prices the layout in the buffer at its pocket, landing one from the seed if none is
     /// given: 0, with the results written as `BUF_LEN` says, or -1 for a layout with a spot that
-    /// is not on the table, a pocket past 36, or a sum too large to count.
+    /// is not on the table, a pocket past 00, or a sum too large to count.
     #[no_mangle]
     pub extern "C" fn layout_buffer() -> i32 {
         let buf = unsafe { &mut *core::ptr::addr_of_mut!(BUF) };
@@ -312,8 +323,8 @@ mod tests {
     #[test]
     fn the_worst_case_is_the_largest_payout_over_every_pocket() {
         let mut rng = Rng::from_bytes(&[3; 32]);
-        let spots: Vec<(u8, u8, u8)> = (0..=36u8)
-            .flat_map(|a| (0..=36u8).flat_map(move |b| (0..=14u8).map(move |k| (k, a, b))))
+        let spots: Vec<(u8, u8, u8)> = (0..=DOUBLE_ZERO)
+            .flat_map(|a| (0..=DOUBLE_ZERO).flat_map(move |b| (0..=14u8).map(move |k| (k, a, b))))
             .filter(|&(k, a, b)| cover(k, a, b).is_some())
             .collect();
         for _ in 0..500 {
@@ -339,17 +350,17 @@ mod tests {
     /// Every spot on a real layout, each once.
     fn layout() -> Vec<(u8, u8, u8)> {
         let mut spots = vec![];
-        for n in 0..=36 {
+        for n in 0..=DOUBLE_ZERO {
             spots.push((STRAIGHT, n, 0));
         }
-        for a in 0..=36u8 {
-            for b in a + 1..=36 {
+        for a in 0..=DOUBLE_ZERO {
+            for b in a + 1..=DOUBLE_ZERO {
                 if cover(SPLIT, a, b).is_some() {
                     spots.push((SPLIT, a, b));
                 }
             }
         }
-        for a in 0..=36 {
+        for a in 0..=DOUBLE_ZERO {
             for kind in [STREET, CORNER, SIX_LINE, TRIO, COLUMN, DOZEN] {
                 if cover(kind, a, 0).is_some() {
                     spots.push((kind, a, 0));
@@ -365,21 +376,21 @@ mod tests {
     #[test]
     fn the_layout_has_every_spot_a_table_has() {
         let count = |kind| layout().iter().filter(|s| s.0 == kind).count();
-        assert_eq!(count(STRAIGHT), 37);
-        // 24 across, 33 up and down, 3 off the zero.
-        assert_eq!(count(SPLIT), 60);
+        assert_eq!(count(STRAIGHT), 38);
+        // 24 across, 33 up and down, and 0-1, 0-2, 0-00, 00-2, 00-3 off the zeros.
+        assert_eq!(count(SPLIT), 62);
         assert_eq!(count(STREET), 12);
         assert_eq!(count(CORNER), 22);
         assert_eq!(count(SIX_LINE), 11);
-        assert_eq!(count(TRIO), 2);
+        assert_eq!(count(TRIO), 3);
         assert_eq!(count(COLUMN), 3);
         assert_eq!(count(DOZEN), 3);
     }
 
     #[test]
     fn every_bet_returns_thirty_six_units_across_the_wheel() {
-        // The defining property of fair single-zero pays: summed over all 37 pockets a bet returns
-        // exactly 36 stakes, so it loses one stake in 37 — the zero — and no more.
+        // The defining property of the pays: summed over all 38 pockets a bet returns exactly 36
+        // stakes, so it loses two stakes in 38 — the zeros — and no more.
         for (kind, a, b) in layout() {
             let w = bet(kind, a, b);
             let total: u64 = (0..POCKETS).map(|n| returns(&w, n).unwrap()).sum();
@@ -390,8 +401,13 @@ mod tests {
     #[test]
     fn spots_off_the_layout_are_refused() {
         for (kind, a, b) in [
-            (STRAIGHT, 37, 0),
+            (STRAIGHT, 38, 0),
             (SPLIT, 2, 1),
+            (SPLIT, 0, 3),
+            (SPLIT, 1, DOUBLE_ZERO),
+            (SPLIT, 4, DOUBLE_ZERO),
+            (TRIO, 2, 0),
+            (TRIO, 5, 0),
             (SPLIT, 3, 4),
             (SPLIT, 0, 4),
             (SPLIT, 1, 1),
@@ -400,7 +416,6 @@ mod tests {
             (CORNER, 3, 0),
             (CORNER, 33, 0),
             (SIX_LINE, 34, 0),
-            (TRIO, 3, 0),
             (COLUMN, 0, 0),
             (COLUMN, 4, 0),
             (DOZEN, 4, 0),
@@ -413,13 +428,22 @@ mod tests {
     }
 
     #[test]
-    fn zero_loses_the_outside_bets() {
-        for kind in [RED_BET, BLACK_BET, ODD, EVEN, LOW, HIGH] {
-            assert_eq!(returns(&bet(kind, 0, 0), 0), Some(0));
+    fn the_zeros_lose_the_outside_bets() {
+        for zero in [0, DOUBLE_ZERO] {
+            for kind in [RED_BET, BLACK_BET, ODD, EVEN, LOW, HIGH] {
+                assert_eq!(returns(&bet(kind, 0, 0), zero), Some(0));
+            }
+            assert_eq!(returns(&bet(COLUMN, 1, 0), zero), Some(0));
+            assert_eq!(returns(&bet(DOZEN, 3, 0), zero), Some(0));
         }
-        assert_eq!(returns(&bet(COLUMN, 1, 0), 0), Some(0));
         assert_eq!(returns(&bet(STRAIGHT, 0, 0), 0), Some(36_000));
+        assert_eq!(returns(&bet(STRAIGHT, DOUBLE_ZERO, 0), DOUBLE_ZERO), Some(36_000));
+        assert_eq!(returns(&bet(STRAIGHT, 0, 0), DOUBLE_ZERO), Some(0));
+        assert_eq!(returns(&bet(SPLIT, 0, DOUBLE_ZERO), DOUBLE_ZERO), Some(18_000));
+        assert_eq!(returns(&bet(TRIO, 3, 0), DOUBLE_ZERO), Some(12_000));
+        assert_eq!(returns(&bet(TRIO, 4, 0), 0), Some(12_000));
         assert_eq!(returns(&bet(FIRST_FOUR, 0, 0), 0), Some(9_000));
+        assert_eq!(returns(&bet(FIRST_FOUR, 0, 0), DOUBLE_ZERO), Some(0));
     }
 
     #[test]
@@ -467,7 +491,7 @@ mod tests {
 
     #[test]
     fn the_wheel_holds_every_pocket_once() {
-        let mut seen = [false; 37];
+        let mut seen = [false; 38];
         for n in WHEEL {
             assert!(!seen[n as usize]);
             seen[n as usize] = true;
@@ -476,7 +500,7 @@ mod tests {
 
     #[test]
     fn spins_cover_the_wheel_and_are_stable() {
-        let mut seen = [0u32; 37];
+        let mut seen = [0u32; 38];
         for i in 0..20_000u32 {
             let mut seed = [0u8; 32];
             seed[..4].copy_from_slice(&i.to_le_bytes());
@@ -490,7 +514,7 @@ mod tests {
         // Pinned: the program and every client must land the same pocket from the same seed, and
         // a change to the draw must show up here, not on a live table. `tests/vectors.rs` pins
         // sixty-four more, against the file clients use.
-        for (byte, pocket) in [(0x00u8, 9u8), (0x5a, 28), (0xa5, 14), (0xff, 25), (0x01, 16), (0x42, 8)] {
+        for (byte, pocket) in [(0x00u8, 9u8), (0x5a, 29), (0xa5, 14), (0xff, 26), (0x01, 17), (0x42, 9)] {
             assert_eq!(spin(&[byte; 32]), pocket, "[{byte:#04x}; 32]");
         }
         let mut seed = [0u8; 32];
