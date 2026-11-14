@@ -401,7 +401,7 @@ fn layout() -> Vec<PlaceBet> {
     vec![
         PlaceBet { kind: RED_BET, a: 0, b: 0, amount: SOL / 10 },
         PlaceBet { kind: STRAIGHT, a: 32, b: 0, amount: SOL / 50 },
-        PlaceBet { kind: roulette_engine::SPLIT, a: 0, b: 3, amount: SOL / 100 },
+        PlaceBet { kind: roulette_engine::SPLIT, a: 0, b: 2, amount: SOL / 100 },
     ]
 }
 

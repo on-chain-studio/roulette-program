@@ -38,13 +38,15 @@ fn refused(bets: &[PlaceBet], error: GameError) {
 
 #[test]
 fn a_layout_stakes_the_sum_of_its_bets() {
-    let bets = [bet(RED_BET, 0, 0, SOL / 10), bet(STRAIGHT, 17, 0, SOL / 50), bet(SPLIT, 0, 3, SOL / 100)];
+    let bets = [bet(RED_BET, 0, 0, SOL / 10), bet(STRAIGHT, 17, 0, SOL / 50), bet(SPLIT, 0, 2, SOL / 100)];
     assert_eq!(layout::check(&terms(), &bets), Ok(SOL / 10 + SOL / 50 + SOL / 100));
 }
 
 #[test]
 fn spots_off_the_layout_are_refused() {
-    refused(&[bet(STRAIGHT, 37, 0, SOL / 100)], GameError::InvalidBet);
+    refused(&[bet(STRAIGHT, 38, 0, SOL / 100)], GameError::InvalidBet);
+    refused(&[bet(SPLIT, 0, 3, SOL / 100)], GameError::InvalidBet);
+    refused(&[bet(TRIO, 2, 0, SOL / 100)], GameError::InvalidBet);
     refused(&[bet(SPLIT, 3, 4, SOL / 100)], GameError::InvalidBet);
     refused(&[bet(99, 0, 0, SOL / 100)], GameError::InvalidBet);
 }
@@ -136,12 +138,12 @@ fn the_floor_sees_every_chip_where_it_was_placed() {
     let mut s = Spin::zeroed();
     s.count = 2;
     s.bets[0] = Bet { amount: SOL / 10, kind: RED_BET, a: 0, b: 0, _pad: [0; 5] };
-    s.bets[1] = Bet { amount: 0x0102_0304_0506_0708, kind: SPLIT, a: 0, b: 3, _pad: [0; 5] };
+    s.bets[1] = Bet { amount: 0x0102_0304_0506_0708, kind: SPLIT, a: 0, b: 2, _pad: [0; 5] };
     s.bets[2] = Bet { amount: 9, kind: STRAIGHT, a: 9, b: 0, _pad: [0; 5] };
     let placed = s.placed();
     assert_eq!(placed[0], 2);
     assert_eq!(placed[1..12], [[RED_BET, 0, 0].as_slice(), &(SOL / 10).to_le_bytes()].concat()[..]);
-    assert_eq!(placed[12..23], [SPLIT, 0, 3, 8, 7, 6, 5, 4, 3, 2, 1]);
+    assert_eq!(placed[12..23], [SPLIT, 0, 2, 8, 7, 6, 5, 4, 3, 2, 1]);
     assert!(placed[23..].iter().all(|b| *b == 0), "nothing past the layout");
     assert_eq!(casino_core::observe::BET_SIZE, 11);
 
@@ -164,7 +166,7 @@ fn a_spin_pays_what_the_engine_says_on_every_pocket() {
     use roulette::instructions::request_collect::payout;
     use roulette::state::spin::{Bet, Spin};
     let mut s = Spin::zeroed();
-    let layout = [(RED_BET, 0, 0, SOL / 10), (STRAIGHT, 17, 0, SOL / 100), (SPLIT, 0, 3, SOL / 50), (DOZEN, 2, 0, SOL / 20)];
+    let layout = [(RED_BET, 0, 0, SOL / 10), (STRAIGHT, 17, 0, SOL / 100), (SPLIT, 0, 2, SOL / 50), (DOZEN, 2, 0, SOL / 20)];
     s.count = layout.len() as u8;
     for (slot, (kind, a, b, amount)) in s.bets.iter_mut().zip(layout) {
         *slot = Bet { amount, kind, a, b, _pad: [0; 5] };

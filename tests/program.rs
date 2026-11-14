@@ -331,7 +331,7 @@ fn bet_on(player: &Player, bets: Vec<PlaceBet>) -> Result<(), InstructionError> 
 fn chips_off_the_layout_are_refused_before_any_money_moves() {
     let player = Player::new();
     let bet = |kind, a, amount| PlaceBet { kind, a, b: 0, amount };
-    assert_eq!(bet_on(&player, vec![bet(STRAIGHT, 37, SOL / 100)]), game(GameError::InvalidBet));
+    assert_eq!(bet_on(&player, vec![bet(STRAIGHT, 38, SOL / 100)]), game(GameError::InvalidBet));
     assert_eq!(bet_on(&player, vec![]), game(GameError::InvalidBet));
     assert_eq!(bet_on(&player, vec![bet(RED_BET, 0, SOL / 100 + 1)]), game(GameError::BetOutOfLimits), "not whole chips");
     // The table's limits are judged on the layout the chips make, which may already hold a bet:
