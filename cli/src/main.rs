@@ -9,7 +9,6 @@
 //! roulette-ops verify          read every table back: must match the sheet exactly
 //! roulette-ops play [table]    one real spin end to end on devnet, in the table's round
 //! roulette-ops status | shelf | analytics | spin [player] | table [id]
-//! roulette-ops tick [id]       crank a table's round by hand (permissionless)
 //! roulette-ops referral [wallet]        a player's referral: who referred them, what they are owed
 //! roulette-ops claim-referral <wallet>   the house pays what the wallet is owed as a referrer
 //! roulette-ops add-caller <key> --treasury house | --seed analytics
@@ -42,7 +41,6 @@ use roulette::instructions::leave_table::LeaveTable;
 use roulette::instructions::set_table::SetTable;
 use roulette::state::analytics::{self as analytics_state, Analytics, Intake};
 use roulette::state::config::{TableConfig, SHOWN_IN_ARCADE, SHOWN_IN_CASINO};
-use roulette::instructions::tick::Tick;
 use roulette::state::spin::{self, Spin, NO_NUMBER};
 use roulette::state::table::{self as table_state, Phase, Table as RoundTable};
 use serde::Deserialize;
@@ -100,17 +98,6 @@ pub fn seated_of(id: u64) -> Pubkey {
 pub async fn wheel(at: &casino_ops::Endpoint, id: u64) -> Result<Option<RoundTable>> {
     let Some(account) = at.account(&table_of(id)).await? else { return Ok(None) };
     Ok(casino_ops::decode::<RoundTable>(&account.data).filter(|t| t.discriminator == table_state::DISCRIMINATOR))
-}
-
-/// Table `id`'s `Tick` for `round`, on the accounts its task names but its executor, and naming no
-/// deadline: a hand crank, which acts only once the clock is past the table's deadline.
-pub fn tick_instruction(id: u64, round: u64) -> Instruction {
-    built(generated::Roulette::tick_instruction(
-        table_of(id), bettors_of(id), house(), MAGIC_CONTEXT, MAGIC_PROGRAM, identity(), roulette::constants::ORACLE_QUEUE,
-        roulette::constants::SLOT_HASHES, SYSTEM_PROGRAM, casino_core::ids::VRF_PROGRAM,
-        vec![casino_ops::AccountMeta::new_readonly(seated_of(id), false)], Tick { round, deadline: None },
-    ))
-    .expect("the tick's accounts are all given")
 }
 
 /// One table as the sheet writes it.
@@ -245,13 +232,6 @@ enum Command {
     /// A table's wheel on the rollup: its round, whether it takes bets and until when, its ball
     /// and the numbers before it. Public.
     Table {
-        #[arg(default_value_t = 0)]
-        id: u64,
-    },
-    /// Cranks a table's round by hand, for a round whose own task has run out: closes the betting
-    /// past its deadline, or asks for a ball that has not landed. Permissionless; does nothing
-    /// to a round that does not need it. Rollup.
-    Tick {
         #[arg(default_value_t = 0)]
         id: u64,
     },
@@ -500,14 +480,6 @@ async fn main() -> Result<()> {
             println!("  last numbers: {}", if history.is_empty() { "–".to_string() } else { history.join(" ") });
             Ok(())
         }
-        Command::Tick { id } => {
-            let rollup = chain.rollup().await?;
-            let Some(t) = wheel(&rollup, id).await? else { bail!("no wheel at table {id} yet") };
-            let signature = rollup.send(&[tick_instruction(id, t.round)], &[&chain.admin]).await?;
-            let after = wheel(&rollup, id).await?.context("the wheel is gone")?;
-            println!("✅ ticked round {} at table {id}: phase {:?} → {:?}  {}", t.round, t.phase(), after.phase(), short(signature));
-            Ok(())
-        }
         Command::CloseSpin { player } => {
             let user = key(&player)?;
             // A spin is private to its player on the TEE, so the admin cannot see one to check for
@@ -660,18 +632,6 @@ mod tests {
         assert_eq!(number(&sync), 24);
         assert_eq!(sync.data.len(), 8, "no arguments: the members are the program's");
         assert!(sync.accounts[0].is_signer);
-    }
-
-    /// A round's tick, built here, is the instruction the program's own task fires.
-    #[test]
-    fn a_hand_cranked_tick_is_the_round_s_own() {
-        let ix = tick_instruction(1, 9);
-        let task = roulette::utils::round::tick_instruction(&table_of(1), &bettors_of(1), &seated_of(1), 9, 1_000);
-        assert_eq!(number(&ix), 25);
-        assert_eq!(ix.data[..], task.data[..16], "the round; no deadline: a hand crank waits for the clock");
-        let here: Vec<_> = ix.accounts.iter().map(|m| (m.pubkey, m.is_signer, m.is_writable)).collect();
-        let there: Vec<_> = task.accounts.iter().map(|m| (m.pubkey, m.is_signer, m.is_writable)).collect();
-        assert_eq!(here[..], there[..there.len() - 1], "the task's accounts but its executor");
     }
 
     /// A bet's settle names the table's accounts after the spin's, and a station after them.

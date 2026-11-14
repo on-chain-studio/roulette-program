@@ -3,6 +3,7 @@ use casino_core::chain::*;
 
 use crate::constants::{RESULT_SECS, SEATED_IDLE_SECS, SPIN_SECS};
 use crate::error::GameError;
+use crate::state::config::TableConfig;
 use crate::state::spin::NO_NUMBER;
 
 pub const DISCRIMINATOR: u64 = 5;
@@ -77,6 +78,18 @@ pub struct Table {
     pub history:       [u8; HISTORY],
 }
 
+/// The terms a table's round is played under, kept after the [`Table`]: the round's first bet
+/// copies the shelf's terms here, and every bet in that round is priced and stamped by this copy.
+/// A table re-tuned on the shelf mid-round so changes nothing about a bet already down — its
+/// chip, limits and mint hold until the round lands; the next round takes the new terms.
+#[repr(C)]
+#[derive(Pod, Zeroable, Clone, Copy, PartialEq, Debug)]
+pub struct RoundTerms {
+    /// The round these terms are for; 0 before the table's first copy.
+    pub round: u64,
+    pub terms: TableConfig,
+}
+
 /// `["bettors", id]` — the spins in the table's round, which its VRF callback lands the ball on.
 /// Private, with a permission naming the vault and the casino floor, since each spin's address is
 /// derived from its player's wallet. Reset by the first bet of each round.
@@ -105,9 +118,33 @@ const _: () = assert!(core::mem::offset_of!(Table, closed_at) == 52);
 const _: () = assert!(core::mem::offset_of!(Table, seed) == 56);
 const _: () = assert!(core::mem::offset_of!(Table, history) == 88);
 const _: () = assert!(size_of::<Bettors>() == 40 + 32 * MAX_BETTORS);
+const _: () = assert!(size_of::<RoundTerms>() == 80);
 
 impl Table {
     pub const SIZE: usize = size_of::<Self>();
+    /// The table and its round's terms after it. A table made before the copy is 120 bytes, and
+    /// grown in place by its next bet.
+    pub const WITH_TERMS: usize = Self::SIZE + size_of::<RoundTerms>();
+
+    /// The round's terms, on a table that has room for them.
+    pub fn round_terms(account: &AccountInfo) -> Result<Option<RoundTerms>, ProgramError> {
+        if !account.owned_by(&crate::ID) {
+            return Err(ProgramError::IllegalOwner);
+        }
+        if account.data_len() < Self::WITH_TERMS {
+            return Ok(None);
+        }
+        let data = account.try_borrow()?;
+        Ok(Some(bytemuck::pod_read_unaligned(&data[Self::SIZE..Self::WITH_TERMS])))
+    }
+
+    pub fn write_round_terms(account: &AccountInfo, terms: &RoundTerms) -> ProgramResult {
+        if account.data_len() < Self::WITH_TERMS {
+            return Err(ProgramError::InvalidAccountData);
+        }
+        account.try_borrow_mut_data()?[Self::SIZE..Self::WITH_TERMS].copy_from_slice(bytemuck::bytes_of(terms));
+        Ok(())
+    }
 
     pub fn seeds(id: u64) -> [u8; 8] {
         id.to_le_bytes()

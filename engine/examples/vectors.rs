@@ -64,7 +64,24 @@ fn layouts() -> Vec<(&'static str, Vec<Wager>)> {
 }
 
 fn main() {
-    let spins: Vec<Value> = (0..64u64)
+    // The first 64 seeds, then the first seed past them for every pocket they miss — 00 among
+    // them — so every pocket a client draws is pinned.
+    let mut seeds: Vec<u64> = (0..64).collect();
+    let mut hit = [false; POCKETS as usize];
+    for &n in &seeds {
+        hit[spin(&seed_bytes(n)) as usize] = true;
+    }
+    let mut n = 64;
+    while hit.iter().any(|h| !h) {
+        let pocket = spin(&seed_bytes(n)) as usize;
+        if !hit[pocket] {
+            hit[pocket] = true;
+            seeds.push(n);
+        }
+        n += 1;
+    }
+    let spins: Vec<Value> = seeds
+        .into_iter()
         .map(|n| {
             let seed = seed_bytes(n);
             json!({ "seed": n, "bytes": hex(&seed), "pocket": spin(&seed) })

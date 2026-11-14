@@ -440,7 +440,7 @@ fn the_analytics_permission_is_synced_by_the_admin_alone_and_only_its_own() {
     assert_eq!(result.raw_result, Ok(()));
 
     // The dev key reads the books; it does not decide who else may.
-    let dev = key(casino_core::ids::DEV_KEY.to_bytes());
+    let dev = key(roulette::constants::DEV_KEY.to_bytes());
     let result = mollusk().process_instruction(
         &sync_analytics(dev, permission),
         &[(dev, wallet()), (analytics, owned(vec![0; 8])), (permission, basenet_permission(&analytics, &members)), (acl(), wallet())],

@@ -181,7 +181,15 @@ pub(crate) fn place(who: &Placer, placing: Placing, f: &Felt) -> ProgramResult {
     };
     let down_stake = down.map_or(0, |(_, _, stake, _, _)| stake);
 
-    let terms = *Config::item(f.config_account, who.table_id)?;
+    // The round this bet rides — refused here if the table is not taking bets, before the spin is
+    // touched — and the terms it is priced and stamped by: the round's own copy, so a table
+    // re-tuned on the shelf mid-round changes no bet already down.
+    let house_seeds: &[&[u8]] = &[b"house", &[house_bump]];
+    let (round, terms) = join(who, program_id, f, house_seeds)?;
+    // `RequestBet` moved its chips in the shelf's mint; a round kept to another mint takes none.
+    if matches!(placing, Placing::Add(_)) && Config::item(f.config_account, who.table_id)?.mint != terms.mint {
+        return Err(GameError::InvalidTable.into());
+    }
     // The layout for the round, and what the receipt moved for it.
     let (layout, version) = match placing {
         Placing::Add(chips) => {
@@ -222,10 +230,6 @@ pub(crate) fn place(who: &Placer, placing: Placing, f: &Felt) -> ProgramResult {
         }
     };
 
-    // The round this layout rides, refused here if the table is not taking bets — before the
-    // spin is touched.
-    let house_seeds: &[&[u8]] = &[b"house", &[house_bump]];
-    let round = join(who, program_id, f, house_seeds)?;
     // Only this round's bet takes more chips or a new layout; one from a round gone by waits for
     // its ball.
     if down.is_some_and(|(_, at, ..)| at as u64 != round) {
@@ -404,9 +408,10 @@ fn take_off(program_id: &Pubkey, f: &Felt, table_id: u64, down: u64, version: u3
 }
 
 /// Puts the spin in the table's round: the round open, or a new one if none is. Makes the
-/// table and its bettors' list on the table's first bet. Returns the round.
+/// table and its bettors' list on the table's first bet. Returns the round and its terms, copied
+/// from the shelf by the round's first bet.
 #[inline(always)]
-fn join(who: &Placer, program_id: &Pubkey, f: &Felt, house_seeds: &[&[u8]]) -> Result<u64, ProgramError> {
+fn join(who: &Placer, program_id: &Pubkey, f: &Felt, house_seeds: &[&[u8]]) -> Result<(u64, TableConfig), ProgramError> {
     let (table_account, bettors_account, bettors_permission, house, ephemeral_vault, magic_program, magic_context, permission_program, spin_account) = (
         f.table_account, f.bettors_account, f.bettors_permission, f.house, f.ephemeral_vault, f.magic_program, f.magic_context,
         f.permission_program, f.spin_account,
@@ -451,7 +456,8 @@ fn join(who: &Placer, program_id: &Pubkey, f: &Felt, house_seeds: &[&[u8]]) -> R
         b.count += 1;
     }
     t.bettors = b.count as u8;
-    Ok(t.round)
+    let round = t.round;
+    Ok((round, round::round_terms(f.config_account, table_account, who.table_id, round)?))
 }
 
 /// Who may read a table's bettors on the rollup besides the program: the vault, over whose settle

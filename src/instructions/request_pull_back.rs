@@ -81,7 +81,7 @@ impl RequestPullBack {
         }
 
         let terms = *Spin::terms(spin_account)?;
-        let (generation, back) = {
+        let (generation, stake, back) = {
             let spin = Spin::load(spin_account)?;
             if spin.user != user.address().to_bytes() {
                 return Err(CoreError::Unauthorized.into());
@@ -95,11 +95,12 @@ impl RequestPullBack {
                 return Err(CoreError::WrongStatus.into());
             }
             open_round(program_id, table_account, spin)?;
-            (spin.generation, refund(spin, &terms, &self.keep)?.1)
+            (spin.generation, spin.stake, refund(spin, &terms, &self.keep)?.1)
         };
 
         let mut args = generation.to_le_bytes().to_vec();
         self.keep.serialize(&mut args).map_err(|_| ProgramError::InvalidInstructionData)?;
+        args.extend_from_slice(&stake.to_le_bytes());
         receipt::create(
             vault_program, house, house_ledger, wallet, receipt_account, ephemeral_vault,
             magic_program, magic_context,

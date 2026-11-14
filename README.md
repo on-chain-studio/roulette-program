@@ -10,7 +10,8 @@ Program id: `RoULz5BQKB9A9f2jjoUteTxmBoMwdN5dcbzWr638DvS` — **live on devnet**
 `devkDCABaxVfBw2MVzhU4FtnZeG48p7n2HadUeEKAr5`. Its keypair, and the upgrade authority's, live
 outside the repository (`~/keys`, `~/.config/solana`); the program keypair only ever signed the
 first deploy. The admin is the ops key alone (`casino_core::ids::OPS_ONLY`); the dev key reads the
-analytics and signs nothing.
+analytics and signs nothing. The dev key is `devXX…` (`constants::DEV_KEY`): casino-core's
+`DEV_KEY` is still the compromised `691a…`, which no longer reads the books.
 
 > devnet runs a build from before `39d5209` (the test admin `GqJs…` still an admin, the floor
 > not a caller) and before the instructions 22–24. Until it is redeployed, the deployed bytes
@@ -43,7 +44,8 @@ a spin still owed cannot be closed.
 what a layout returns — shared by the program and every client, integer arithmetic throughout. On
 wasm32 it exports a buffer and two calls over it (`spin_buffer`, `layout_buffer`; `no-abi` leaves
 them out for a binary linking several engines). `engine/vectors.json` is the parity file a client
-pins itself to — 64 seeds and their pockets, eight layouts across every bet type (one all on the double zero) with their payout
+pins itself to — 64 seeds and their pockets, then one more seed for each pocket they miss, so every
+pocket (00 among them) is pinned; eight layouts across every bet type (one all on the double zero) with their payout
 on every pocket — written by `cargo run --example vectors` and held to the engine by
 `engine/tests/vectors.rs`.
 
@@ -67,9 +69,9 @@ end, and a table with no chip is refused. `scripts/tables.json`:
 | `["config"]` | The shelf of tables — public. Grows, never shrinks. |
 | `["house"]` | Payer inside the rollup (spin rent + VRF); owns the house ledger (the payout float). Delegated. |
 | `["analytics"]` | Lifetime counters, written only by settle callbacks: SOL taken in, spins placed and collected per table, payouts per mint, and (after them, on an account made or grown since) stakes per mint. Delegated; its TEE permission names the program, the vault, the analytics readers (dev and ops keys) and the casino floor. |
-| `["table", id]` | The wheel at table `id` (the shelf index): its round, whether it takes bets and until when, the last ball (number and seed) and the 32 numbers before it. **Public**, ephemeral, made by the table's first bet and kept, the house sponsoring it. Never who bet. |
+| `["table", id]` | The wheel at table `id` (the shelf index): its round, whether it takes bets and until when, the last ball (number and seed) and the 32 numbers before it, then the terms of its round (`RoundTerms`: the round, the shelf's `TableConfig` as the round's first bet copied it), 200 bytes. **Public**, ephemeral, made by the table's first bet and kept, the house sponsoring it; a table from before the copy (120 bytes) is grown in place by its next bet or sit-down. Never who bet. |
 | `["bettors", id]` | The spins in the table's round, at most 12, which the round's VRF callback lands the ball on. **Private** (ephemeral, its permission names the vault and the casino floor), since a spin's address is derived from its player's wallet. Reset by each round's first bet. |
-| `["spin", user]` | The player's spin, **ephemeral** and reused: created by the first stake's settle callback, marked collected by the payout's. Carries its layout, its table's terms copied at purchase, a generation, the table's round it joined (a `u32` at byte 116, where every spin before rounds wrote zeros: 0 is a spin from before), the seed and the pocket, its referral section, and ends in the casino floor's trailer: `[Spin 408][terms 72][referral 64][trailer 344]`, 888 bytes. **Private**: its TEE permission names the player, the vault and the casino floor. Its head (up to `generation`) never moves; a spin left at another size — 480 bytes from before the trailer, 616 from the trailer's first layout, 824 from before referrals (its trailer kept) — is resized in place by the next bet, the house sponsoring the difference. |
+| `["spin", user]` | The player's spin, **ephemeral** and reused: created by the first stake's settle callback, marked collected by the payout's. Carries its layout, the terms of the round it rides (the table's copy), a generation, the table's round it joined (a `u32` at byte 116, where every spin before rounds wrote zeros: 0 is a spin from before), the seed and the pocket, its referral section, and ends in the casino floor's trailer: `[Spin 408][terms 72][referral 64][trailer 344]`, 888 bytes. **Private**: its TEE permission names the player, the vault and the casino floor. Its head (up to `generation`) never moves; a spin left at another size — 480 bytes from before the trailer, 616 from the trailer's first layout, 824 from before referrals (its trailer kept) — is resized in place by the next bet, the house sponsoring the difference. |
 
 ## The flow
 
@@ -119,7 +121,19 @@ and so the floor's view show the merged layout. Once the window shuts, `BettingC
 a bet from an earlier round still waiting for its ball takes no chips (`AlreadyInitialized`); a
 collected spin starts a new bet, as before. `request_bet` prices only the chips (`layout::chips`:
 spots, whole chips, at most 16); the table's limits are judged in `resolve_bet` on the layout the
-chips make. Pulling back is unchanged.
+chips make.
+
+**A round's terms.** The round's first bet copies the table's terms from the shelf onto the table
+(`RoundTerms`), and every bet in the round is priced and stamped by that copy — `SetLayout`'s
+request and every settle. An admin re-tuning the table on the shelf mid-round so changes nothing
+about a bet already down; the next round's first bet takes the new terms. `RequestBet` has no
+table account and moves its chips in the shelf's mint, so a settle whose round is kept to another
+mint is refused (`InvalidTable` 4).
+
+**Pulling back** is priced on the spin as its request saw it, and its settle refuses once the
+stake has moved since (`LayoutMoved` 19): the wallet's and the session key's receipts can settle
+in one transaction, and a refund recomputed on a layout another settle had just changed would pay
+what its receipt never priced.
 
 ## The wheel
 
@@ -146,9 +160,9 @@ A table's round runs itself:
    The task's fire is its deadline: its data names the deadline it was armed for, and it is
    signed by the house's crank executor (`constants::EXECUTOR`), so it acts for that deadline
    whatever the rollup's clock reads. The scheduler's at-once arming fire is only noted
-   (`Bettors::arming`), and a fire for a deadline the table has moved past does nothing. Anyone
-   else (a hand crank) needs the clock past the deadline, so nobody closes betting early. `PaySpin`
-   is the same (`Spin::arming`; its task signs as the executor).
+   (`Bettors::arming`), and a fire for a deadline the table has moved past does nothing. Nobody
+   else ticks: a `Tick` the executor did not sign is refused (`Unauthorized`). `PaySpin` is the
+   same (`Spin::arming`; its task signs as the executor).
 4. The oracle's answer, `CallbackRound` (26), lands the ball: `number`, `seed`, `landed_at`, the
    number on top of `history`, phase Landed. Each spin still waiting in this round at this table
    is `Rolled` on it, its trailer showing the ball and what its layout pays there; for each spin a
@@ -162,9 +176,13 @@ A table's round runs itself:
    nothing is cancelled. A task from before deadlines (a fire every second) is cancelled by its
    next fire once the table has moved on.
 
-`Tick` is permissionless and every move it makes is gated by the phase and the clock: anyone may
-crank a round whose task has run out (`roulette-ops tick`), and a fire that is early, repeated or
-for a round long gone does nothing (or cancels its own task).
+`Tick` is the round's task and nobody else's: a fire that is repeated or for a round long gone
+does nothing (or cancels its own task), and a wheel whose task ran out stands still until the next
+player sits or bets, which starts it again (`Table::stopped`). The VRF request it makes is signed
+by the house, so its accounts are pinned (`round::require_vrf`): MagicBlock's VRF program, the
+rollup's oracle queue, the slot hashes and the system program, or `IncorrectProgramId` — any
+other program named there would have acted with the house's signature (proven against slots on
+devnet, 2026-11-14). `RequestReveal` pins them the same way.
 
 The wheel is one per table on the shelf: two floor stations configured with the same table share
 it. A second wheel with the same terms is a second table on the shelf.
@@ -177,7 +195,8 @@ the floor publishes). The player's own spin says which round it is in (`round`) 
 what it won; a client does not ask for the ball (`RequestReveal` refuses a spin at a round,
 `TableSpin` (17)) and does not bet while the table is Spinning or past its deadline.
 
-The table, by offset (little-endian; 120 bytes):
+The table, by offset (little-endian; 120 bytes, then the round's terms — the round u64 at 120,
+the `TableConfig` at 128 — to 200):
 
 | Offset | Field | |
 | --- | --- | --- |
@@ -246,12 +265,12 @@ Little-endian u64 discriminators, append-only; `tests/layout.rs` pins every one.
 | 5 | `set_table` |
 | 7 | `close_spin` — admin; takes the analytics after the Magic program, refuses a spin still owed referral earnings (`StillOwed`, 20) |
 | 16, 17 | `request_bet`, `resolve_bet` (the vault's settle callback; joins the table's round; a floor station may follow its accounts) |
-| 18, 19 | `request_reveal`, `callback_reveal` — only for a spin from before rounds (`round` 0); a spin at a round is refused (the VRF oracle's callback; the house, the Magic context and program follow the spin when a station watches) |
+| 18, 19 | `request_reveal`, `callback_reveal` — only for a spin from before rounds (`round` 0), the VRF accounts pinned as `tick`'s; a spin at a round is refused (the VRF oracle's callback; the house, the Magic context and program follow the spin when a station watches) |
 | 20, 21 | `request_collect`, `resolve_collect` (the vault's settle callback; the Magic context after its accounts lets it schedule a linked spin's referral credit) |
 | 22 | `add_caller` — admin; casino-core's, adds a caller to a ledger's or a PDA's permission |
 | 23 | `upgrade_permissions` — permissionless; a spin's permission up to the program's members |
 | 24 | `sync_analytics_permission` — admin; the analytics permission to exactly the program's members |
-| 25 | `tick` `{ round: u64 }` — permissionless; the round's task. Accounts: table (w), bettors, house (w), Magic context (w), Magic program, identity `["identity"]`, oracle queue (w), slot hashes, system program, VRF program |
+| 25 | `tick` `{ round: u64, deadline: i64 }` — the round's task only, signed by the house's crank executor; anyone else `Unauthorized`. The VRF program, queue, slot hashes and system program pinned. Accounts: table (w), bettors, house (w), Magic context (w), Magic program, identity `["identity"]`, oracle queue (w), slot hashes, system program, VRF program |
 | 26 | `callback_round` `{ randomness: [u8; 32], round: u64 }` — the VRF oracle's callback for a round. Accounts: VRF identity (s), table (w), house (w), Magic context (w), Magic program, then the round's spins (w) |
 
 | 37 | `credit_referral` — the house's task: credits a referrer their cut |
@@ -304,9 +323,10 @@ on a fixed player:
 
 A bet pays about 6,700 CU for its round: the table's and the list's PDA searches, the list's
 permission address, and the clock. A round's callback is 4 accounts and at most 12 spins, sixteen
-in all — as many as a one-player blackjack deal names — and even at its worst uses well under the
-oracle's 400,000 CU; what bounds the round at twelve is the size of the oracle's transaction, not
-compute.
+in all — as many as a one-player blackjack deal names. Unwatched, twelve spins of sixteen bets take
+about 114,000 CU; each watched spin adds the floor's publish task (about 12,000), so eight or more
+watched spins pass the 200,000 CU limit. The per-spin publish is to become one publish per round,
+on the floor's side (AUDIT).
 
 Most of a publish (about 12,000 CU per watched spin) is casino-core's: it derives the floor executor and the player's floor link by
 PDA search on every call. The house is checked against `constants::HOUSE` rather than searched for.
@@ -344,7 +364,6 @@ cargo run -- publish | verify | shelf    # the sheet onto the shelf, and back
 cargo run -- play [table] [--wallet k] [--close] [--set-layout] [--referrer code]   # one real spin end to end on devnet, in the table's round
 cargo run -- referral [wallet] | claim-referral <wallet>   # a player's referral section; claim what a referrer is owed
 cargo run -- analytics | spin [player] | status | table [id]
-cargo run -- tick [id]                   # anyone: crank a table's round whose task has run out
 cargo run -- add-caller <key> --treasury house | --seed <pda seed>        # admin
 cargo run -- sync-analytics-permission   # admin: analytics permission back to the program's list
 cargo run -- upgrade-permissions [player]                                 # anyone
@@ -362,8 +381,8 @@ What the deployed accounts need once this branch is deployed, each signed by the
 1. **The floor on the house ledger.** The ledger was opened before `CALLERS` named the casino
    floor: `roulette-ops add-caller EzQPZpLj8DccG7M7VCyr9kEm4wFLZi6pDGfxrAsLNz6z --treasury house`
    (instruction 22; sent where the ledger's permission lives).
-2. **The analytics permission.** It names the program, the vault, the dev key, the ops key and the
-   old test admin `GqJs…`, and not the floor: `roulette-ops sync-analytics-permission`
+2. **The analytics permission.** It names the program, the vault, the compromised dev key `691a…`,
+   the ops key and the old test admin `GqJs…`, and not the floor: `roulette-ops sync-analytics-permission`
    (instruction 24; basenet, where the permission is). Run `analytics` after to read it back.
 3. **Per-mint stakes (optional, any time).** The analytics account predates them and keeps counting
    SOL in `lamports_in` without them. To grow it: `roulette-ops undelegate-pda analytics`, then

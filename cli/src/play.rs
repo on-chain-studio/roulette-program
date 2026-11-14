@@ -26,8 +26,6 @@ const BOUGHT: u64 = SpinStatus::Bought as u64;
 const ROLLED: u64 = SpinStatus::Rolled as u64;
 const COLLECTED: u64 = SpinStatus::Collected as u64;
 
-/// Seconds past a round's deadline after which its task is taken for lost and the tick cranked.
-const STUCK_SECS: i64 = 5;
 
 /// This machine's clock, in unix seconds: near enough the rollup's to judge a deadline by.
 fn now() -> i64 {
@@ -126,7 +124,6 @@ impl Round<'_, '_> {
             match self.wheel(table).await? {
                 Some(t) if t.phase() == Phase::Spinning || (t.phase() == Phase::Betting && now() >= t.deadline) => {
                     println!("  … round {} is closed, the ball in the air: waiting for the next", t.round);
-                    self.crank_if_stuck(table, &t).await;
                     casino_ops::sleep(1_000).await;
                 }
                 _ if self.by_layout => return self.set_layout(table, bets, 1).await,
@@ -140,25 +137,11 @@ impl Round<'_, '_> {
         wheel(&self.at, table).await
     }
 
-    /// The round's own task closes it and asks for its ball. A round well past its deadline has
-    /// lost its task, and is cranked by hand: `Tick` is permissionless.
-    async fn crank_if_stuck(&self, table: u64, t: &Table) {
-        if t.phase() == Phase::Betting && now() >= t.deadline + STUCK_SECS {
-            let tick = crate::tick_instruction(table, t.round);
-            if self.player.play(&self.at, &[tick]).await.is_ok() {
-                println!("  ⚙  cranked round {}'s tick by hand", t.round);
-            }
-        }
-    }
-
-    /// Waits for the table's ball to land on the spin.
-    async fn ball(&self, table: u64, label: &str) -> Result<Spin> {
+    /// Waits for the table's ball to land on the spin: the round's own task closes it and asks.
+    async fn ball(&self, _table: u64, label: &str) -> Result<Spin> {
         for _ in 0..120 {
             if let Some(spin) = self.spin().await?.filter(|s| s.status == ROLLED) {
                 return Ok(spin);
-            }
-            if let Some(t) = self.wheel(table).await? {
-                self.crank_if_stuck(table, &t).await;
             }
             casino_ops::sleep(750).await;
         }

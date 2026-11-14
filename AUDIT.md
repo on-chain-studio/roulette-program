@@ -20,6 +20,90 @@ so it isn't re-run.
 
 ---
 
+## 2026-11-14: double zero, referrals and everything since October
+
+Five independent reads of `feature/american` (engine and pricing; money paths and the spin's
+states; referrals; rounds, VRF, tasks and seating; accounts, signers, privacy and admin), every
+finding then checked against the code. The note above — "every program roulette calls is a
+constant" — was wrong: the VRF program was not.
+
+### 🔴 The house signed into whatever program a caller named as the VRF
+
+- [x] Code: `round::require_vrf` in `tick` and `request_reveal`; `tick` crank-only (below)
+- [x] Proven on devnet first, against slots: a throwaway program named as `vrf_program` in
+      `request_reveal` ran on the TEE with the house as a writable signer
+- [x] Mainnet slots and scratch hotfixed the same day (their `mainnet-2026-11-14` tags)
+
+`casino_core::vrf::request_randomness` sends the request to the `vrf_program` account it is handed,
+signed with the identity's seeds and the payer's — the house. Nothing checked it. With the house's
+signature a program could schedule tasks as the house, which fire as `EXECUTOR`, the signer
+`credit_referral`, `pay_referral` and `pay_spin` trust: a credit of any amount, then a claim, drains
+the house ledger. Or it could swallow the request, leaving the table in the air for good. Now the
+VRF program, the oracle queue, the slot hashes and the system program must be MagicBlock's, or
+`IncorrectProgramId` before anything is read. casino-core itself should pin them too, so no game
+can forget; every other invoke the house signs already names a constant.
+
+### 🔴 Two pull-backs in one transaction refunded more than the stake
+
+- [x] Code: `RequestPullBack` sends the stake it priced on; `ResolvePullBack` refuses when the spin
+      no longer holds it (`LayoutMoved`)
+
+Receipts are one per signing key (`["receipt", program, consenter]`) and settle in any order
+within a slot, so the wallet and the session key can each hold one in a transaction. The settle
+recomputed the refund from the spin as it stood: with 0.2 down, the wallet pulling back everything
+and the session key keeping 0.01, settled session-first, paid 0.39 for 0.2. `ResolveSetLayout`
+already refused this way (`down`); the add-chips and collect settles move what they priced and
+cannot drift.
+
+### 🟠 Anyone could tick: a round could be closed onto a request nobody answers
+
+- [x] Code: `tick` refuses unless the house's crank executor signs (`Unauthorized`)
+
+A hand-cranked tick at the deadline closed betting and asked for the ball with accounts of the
+caller's choosing (see above), and a hand crank leaving out the seated list stopped a wheel people
+sat at. Only the round's task ticks now. A wheel whose task ran out stands still until the next
+player sits or bets (`Table::stopped`). `roulette-ops tick` and `play`'s crank are gone. With the
+request always reaching the oracle, an answer always comes; nothing re-asks.
+
+### 🟡 A table re-tuned mid-round re-priced, and re-minted, the bets already down
+
+- [x] Code: `RoundTerms` on the table, copied from the shelf by the round's first bet
+
+`resolve_bet` and `SetLayout` priced with the shelf's current terms and wrote them over the spin's,
+so an admin changing a table's mint during a round moved a bet already down into the new currency
+(the player picking whichever way paid). Every bet in a round is priced and stamped by the round's
+copy now; `RequestBet`, which moves chips in the shelf's mint, is refused when the round is kept to
+another (`InvalidTable`). Tables grow from 120 to 200 bytes in place.
+
+### 🟢 The compromised dev key read the books
+
+- [x] Code: `constants::DEV_KEY` is `devXX…`; casino-core's `DEV_KEY` is still `691a…`
+- [ ] devnet: `roulette-ops sync-analytics-permission` after the deploy
+
+### 🟢 No parity seed landed on 00
+
+- [x] `engine/vectors.json` adds a seed for every pocket the first 64 miss (24, 26, 32, 34, 00)
+
+### Found and kept, by decision
+
+- **Watched spins cost the round's callback a publish each** (about 12,000 CU), so eight or more
+  watched spins pass 200,000. It belongs to the floor: one publish per round, not per spin.
+- **A collect without the Magic context credits no referrer.** A client that leaves it out earns
+  its player nothing and costs the referrer a credit, as a closed or missing code does elsewhere.
+  Forced only if the other games force it.
+- **Bettors and seats can be filled for free** (twelve wallets betting and pulling back, eight keys
+  re-joining): rollup transactions cost nothing and the program cannot tell a player from a sybil.
+- **Spin addresses are public** in the VRF request and the tasks. They read nothing and name no
+  wallet.
+- **The admin powers** (an unbounded `withdraw_house`, `close_spin` forfeiting a live spin,
+  `add_caller` on any PDA) are the ops key's, as documented.
+
+Sound: the engine (each bet one encoding, payouts exact, the pocket draw uniform, the worst case
+exact including 00), callback authentication, the betting window, one payout per spin, one credit
+per spin and generation, self-referral, and every other invoke's program id.
+
+---
+
 ## Findings, fixed
 
 ### 🟠 The analytics permission named the old test admin and left out the floor

@@ -493,7 +493,11 @@ impl Wheel {
         let id = self.table.id;
         let read = casino_core::magicblock::MEMBER_READ;
         [
-            (table_key(id), owned(bytemuck::bytes_of(&self.table).to_vec())),
+            (table_key(id), owned({
+                let mut data = bytemuck::bytes_of(&self.table).to_vec();
+                data.resize(Table::WITH_TERMS, 0);
+                data
+            })),
             (bettors_key(id), owned(bytemuck::bytes_of(&self.bettors).to_vec())),
             (bettors_permission(id), permission(&bettors_key(id), &[(0, program()), (read, vault()), (read, fixed(PRIVATE_CASINO))])),
         ]
@@ -899,12 +903,84 @@ fn request_reveal(player: &Player) -> Instruction {
             AccountMeta::new(pda(&[b"house"]), false),
             AccountMeta::new(player.spin, false),
             AccountMeta::new_readonly(pda(&[b"identity"]), false),
-            AccountMeta::new(Pubkey::new_unique(), false),
-            AccountMeta::new_readonly(Pubkey::new_unique(), false),
+            AccountMeta::new(fixed(roulette::constants::ORACLE_QUEUE), false),
+            AccountMeta::new_readonly(fixed(roulette::constants::SLOT_HASHES), false),
             AccountMeta::new_readonly(Pubkey::default(), false),
             AccountMeta::new_readonly(vrf(), false),
         ],
     )
+}
+
+#[test]
+#[ignore = "needs cargo build-sbf"]
+fn a_vrf_request_goes_only_to_magicblock_s_vrf_on_its_queue() {
+    // The house signs the request: any other program named as the VRF would act with its
+    // signature (proven against slots on devnet, 2026-11-14). The queue, the slot hashes and the
+    // system program are pinned with it. Refused before anything is read.
+    let player = Player::new();
+    let wrong = custom_program_id();
+    for at in [4usize, 5, 6, 7] {
+        let mut ix = request_reveal(&player);
+        ix.accounts[at].pubkey = Pubkey::new_unique();
+        assert_eq!(mollusk().process_instruction(&ix, &named(&ix, &[])).raw_result, wrong, "request_reveal, account {at}");
+    }
+    let w = Wheel::betting(0, 9, NOW, &[Pubkey::new_unique()]);
+    for at in [6usize, 7, 8, 9] {
+        let mut ix = own_tick(0, 9, NOW);
+        ix.accounts[at].pubkey = Pubkey::new_unique();
+        let result = mollusk().process_instruction(&ix, &named(&ix, &w.accounts()));
+        assert_eq!(result.raw_result, wrong, "tick, account {at}");
+        assert!(calls_to(vrf()).is_empty());
+    }
+}
+
+/// The open round's wheel at table 0 (round 7), its terms copied as `terms`.
+fn wheel_with_terms(round: u64, terms: TableConfig) -> [(Pubkey, Account); 3] {
+    let mut w = Wheel::open(0).accounts();
+    let kept = wheel::RoundTerms { round, terms };
+    w[0].1.data[Table::SIZE..Table::WITH_TERMS].copy_from_slice(bytemuck::bytes_of(&kept));
+    w
+}
+
+#[test]
+#[ignore = "needs cargo build-sbf"]
+fn a_round_is_played_under_the_terms_its_first_bet_copied() {
+    let player = Player::fixed();
+    let bet = |w: [(Pubkey, Account); 3]| {
+        let ix = resolve_bet(&player, 0, layout(), true);
+        mollusk().process_instruction(&ix, &at_wheel(&ix, player.spin_account(SpinStatus::Collected, 3), player.full_permission(), books(false), w))
+    };
+    let shelf_terms = table().build_for_test();
+
+    // The round's first bet copies the shelf's terms onto the table, and is stamped with them.
+    let result = bet(Wheel::open(0).accounts());
+    assert_eq!(result.raw_result, Ok(()));
+    let (_, account) = result.resulting_accounts.iter().find(|(k, _)| *k == table_key(0)).unwrap();
+    let kept: wheel::RoundTerms = bytemuck::pod_read_unaligned(&account.data[Table::SIZE..Table::WITH_TERMS]);
+    assert_eq!((kept.round, kept.terms), (7, shelf_terms));
+    assert_eq!(player.spin_after(&result.resulting_accounts).1, shelf_terms);
+
+    // Re-tuned on the shelf mid-round: the round keeps its copy. A tighter copy refuses what the
+    // shelf would now take, and a bet is stamped with the copy, not the shelf.
+    let tighter = TableConfig { max_bet: SOL / 20, ..shelf_terms };
+    assert_eq!(bet(wheel_with_terms(7, tighter)).raw_result, custom(roulette::error::GameError::BetOutOfLimits as u32));
+    let looser = TableConfig { max_payout: 15 * SOL, ..shelf_terms };
+    let result = bet(wheel_with_terms(7, looser));
+    assert_eq!(result.raw_result, Ok(()));
+    assert_eq!(player.spin_after(&result.resulting_accounts).1, looser, "stamped with the round's terms");
+
+    // A copy from an earlier round is replaced by the shelf's.
+    let result = bet(wheel_with_terms(6, tighter));
+    assert_eq!(result.raw_result, Ok(()));
+    assert_eq!(player.spin_after(&result.resulting_accounts).1, shelf_terms);
+
+    // A round kept to another mint takes no chips `RequestBet` moved in the shelf's.
+    let token = TableConfig { mint: [7; 32], ..shelf_terms };
+    assert_eq!(bet(wheel_with_terms(7, token)).raw_result, custom(roulette::error::GameError::InvalidTable as u32));
+}
+
+fn custom_program_id() -> Result<(), InstructionError> {
+    Err(InstructionError::IncorrectProgramId)
 }
 
 /// The accounts a VRF request asks its callback to be called with: (key, signer, writable).
@@ -1361,12 +1437,13 @@ fn the_analytics_permission_is_rewritten_to_exactly_the_program_s_members() {
     let analytics = pda(&[b"analytics"]);
     let permission = fixed(casino_core::permission::address(&core_key(&analytics)));
     let test_admin: Pubkey = "GqJs9BAtFcxYGB6z1fsSsnnAsMfY7g971pRNKwVsSLuP".parse().unwrap();
-    let (dev, ops) = (fixed(casino_core::ids::DEV_KEY), fixed(casino_core::ids::OPS_KEY));
+    // devnet's copy names the compromised 691a key as the dev key; the rewrite names today's.
+    let (old_dev, dev, ops) = (fixed(casino_core::ids::DEV_KEY), fixed(roulette::constants::DEV_KEY), fixed(casino_core::ids::OPS_KEY));
     let mut data = vec![0u8, 255];
     data.extend_from_slice(analytics.as_ref());
     data.push(1);
     data.extend_from_slice(&5u32.to_le_bytes());
-    for member in [program(), vault(), dev, ops, test_admin] {
+    for member in [program(), vault(), old_dev, ops, test_admin] {
         data.push(0);
         data.extend_from_slice(member.as_ref());
     }
@@ -1516,7 +1593,8 @@ fn instruction_of(ix: casino_core::chain::Instruction) -> Instruction {
 
 /// The round's `Tick`, as its task fires it.
 /// The round's `Tick` as anyone may crank it by hand: no deadline named, no executor.
-fn tick(id: u64, round: u64) -> Instruction {
+/// A hand-cranked `Tick`: no executor, no deadline. Refused — only the round's task ticks.
+fn hand_tick(id: u64, round: u64) -> Instruction {
     let mut ix = own_tick(id, round, 0);
     ix.accounts.pop();
     ix.data.truncate(16);
@@ -1621,7 +1699,7 @@ fn the_first_bet_at_a_table_makes_its_wheel_and_opens_round_one() {
 
     let created = magic_calls(12);
     let sizes: Vec<u32> = created.iter().map(|c| u32::from_le_bytes(c[4..8].try_into().unwrap())).collect();
-    assert_eq!(sizes, vec![Table::SIZE as u32, Bettors::SIZE as u32, Spin::OBSERVED_SIZE as u32], "the table, its list, the spin");
+    assert_eq!(sizes, vec![Table::WITH_TERMS as u32, Bettors::SIZE as u32, Spin::OBSERVED_SIZE as u32], "the table, its list, the spin");
     let w = Wheel::after(1, &result.resulting_accounts);
     assert_eq!((w.table.discriminator, w.table.version, w.table.id), (wheel::DISCRIMINATOR, wheel::VERSION, 1));
     assert_eq!((w.table.round, w.table.phase(), w.table.deadline), (1, Phase::Betting, NOW + roulette::constants::BETTING_SECS));
@@ -1741,7 +1819,7 @@ fn bets_join_the_open_round_and_are_refused_once_it_shuts() {
 #[ignore = "needs cargo build-sbf"]
 fn the_tick_waits_for_the_deadline_then_asks_for_one_ball_for_the_round() {
     let spins: Vec<Pubkey> = (0..MAX_BETTORS).map(|_| Pubkey::new_unique()).collect();
-    let ix = tick(0, 9);
+    let ix = own_tick(0, 9, NOW);
 
     // The task's own at-once fire: noted, nothing else.
     let mut early = Wheel::betting(0, 9, NOW + 1, &spins);
@@ -1814,21 +1892,18 @@ fn the_task_s_own_fire_is_its_deadline_whatever_the_clock_reads() {
     assert_eq!(w.bettors.arming, 1, "its arming fire to come");
     println!("tick, the task's own fire a second early, closing: {} CU", result.compute_units_consumed);
 
-    // Anyone else, before the deadline: nothing — nobody closes betting early.
-    for (what, ix) in [("a hand crank", tick(0, 9)), ("naming a deadline, unsigned", {
-        let mut ix = own_tick(0, 9, NOW + 1);
-        ix.accounts.last_mut().unwrap().is_signer = false;
-        ix
-    })] {
-        let result = fire(&ix, &betting);
-        assert_eq!(result.raw_result, Ok(()), "{what}");
-        assert_eq!((Wheel::after(0, &result.resulting_accounts).table, calls_to(vrf()).len(), calls_to(magic()).len()), (betting.table, 0, 0), "{what}");
-    }
-    // A stranger cannot sign as the executor: a signer with another key is a hand crank.
+    // Nobody else ticks — not a hand crank, not a fire unsigned, not a stranger signing in the
+    // executor's place, and at no point on the clock.
     let mut stranger = own_tick(0, 9, NOW + 1);
     stranger.accounts.last_mut().unwrap().pubkey = Pubkey::new_unique();
-    let result = fire(&stranger, &betting);
-    assert_eq!((result.raw_result, calls_to(vrf()).len()), (Ok(()), 0), "not the executor");
+    let mut unsigned = own_tick(0, 9, NOW + 1);
+    unsigned.accounts.last_mut().unwrap().is_signer = false;
+    for (what, ix) in [("a hand crank", hand_tick(0, 9)), ("naming a deadline, unsigned", unsigned), ("a stranger", stranger)] {
+        for w in [&betting, &Wheel::betting(0, 9, NOW - 30, &spins)] {
+            let result = fire(&ix, w);
+            assert_eq!(result.raw_result, core(casino_core::CoreError::Unauthorized), "{what}");
+        }
+    }
 
     // A fire for a deadline the table has moved past: nothing.
     let result = fire(&own_tick(0, 9, NOW - 30), &betting);
@@ -1851,9 +1926,9 @@ fn the_task_s_own_fire_is_its_deadline_whatever_the_clock_reads() {
 #[ignore = "needs cargo build-sbf"]
 fn a_ball_in_the_air_is_never_asked_for_again() {
     let spins = [Pubkey::new_unique()];
-    let ix = tick(0, 9);
     // However long the oracle is silent, and with a deadline an older build left behind.
     for deadline in [0, NOW - 60, NOW + 1] {
+        let ix = own_tick(0, 9, deadline);
         let w = Wheel::spinning(0, 9, deadline, &spins);
         let result = mollusk().process_instruction(&ix, &named(&ix, &w.accounts()));
         assert_eq!(result.raw_result, Ok(()));
@@ -1867,7 +1942,7 @@ fn a_ball_in_the_air_is_never_asked_for_again() {
 fn a_round_that_has_landed_stops_its_tick() {
     let table = core_key(&table_key(0));
     let fire = |w: &Wheel, round: u64, now: i64| {
-        let ix = tick(0, round);
+        let ix = own_tick(0, round, w.table.deadline);
         let mut m = mollusk();
         m.sysvars.clock.unix_timestamp = now;
         let result = m.process_instruction(&ix, &named(&ix, &w.accounts()));
@@ -1877,12 +1952,8 @@ fn a_round_that_has_landed_stops_its_tick() {
         (Wheel::after(0, &result.resulting_accounts).table, cancels)
     };
     let id = |round| roulette::utils::round::tick_id(&table, round);
-    let mut stopped = Wheel::landed(0, 9);
-    stopped.table.deadline = 0;
-    assert_eq!(fire(&stopped, 9, NOW), (stopped.table, vec![id(9)]), "a stopped wheel: its own round's task stops");
     let mut showing = Wheel::landed(0, 9);
     showing.table.deadline = NOW + 1;
-    assert_eq!(fire(&showing, 9, NOW), (showing.table, vec![]), "the ball still on show: nothing");
     let (t, cancels) = fire(&showing, 9, NOW + 1);
     assert_eq!((t.round, t.phase(), t.deadline, cancels), (9, Phase::Landed, 0, vec![]), "nobody seated: the wheel stops, on its task's last fire");
     let moved = Wheel::betting(0, 10, NOW - 1, &[Pubkey::new_unique()]);
@@ -1896,7 +1967,7 @@ fn the_tick_runs_only_on_the_table_s_own_accounts() {
     let w = Wheel::betting(0, 9, NOW, &[Pubkey::new_unique()]);
     let invalid = core(casino_core::CoreError::InvalidPDA);
     for at in [1usize, 2, 5] {
-        let mut ix = tick(0, 9);
+        let mut ix = own_tick(0, 9, NOW);
         let stranger = Pubkey::new_unique();
         ix.accounts[at].pubkey = stranger;
         let mut accounts = named(&ix, &w.accounts());
@@ -1906,7 +1977,7 @@ fn the_tick_runs_only_on_the_table_s_own_accounts() {
         assert_eq!(mollusk().process_instruction(&ix, &accounts).raw_result, invalid, "account {at}");
     }
     // Another table's list.
-    let mut ix = tick(0, 9);
+    let mut ix = own_tick(0, 9, NOW);
     ix.accounts[1].pubkey = bettors_key(1);
     let mut accounts = named(&ix, &w.accounts());
     accounts[1].1 = Wheel::betting(1, 9, NOW, &[]).accounts()[1].1.clone();
@@ -1955,12 +2026,13 @@ fn two_players_at_one_table_are_paid_on_one_ball() {
     let betting = roulette::constants::BETTING_SECS;
     assert_eq!((w.table.round, w.table.phase(), w.table.bettors, w.table.deadline), (4, Phase::Betting, 2, NOW + betting));
 
-    // The tick before the deadline does nothing; at it, it asks for the ball.
-    let r = run(&mut m, &mut world, &tick(0, 4));
+    // The task's arming fire does nothing; its landing, at the deadline, asks for the ball.
+    let close = own_tick(0, 4, NOW + betting);
+    let r = run(&mut m, &mut world, &close);
     assert_eq!(r.raw_result, Ok(()));
     assert!(calls_to(vrf()).is_empty());
     m.sysvars.clock.unix_timestamp = NOW + betting;
-    let r = run(&mut m, &mut world, &tick(0, 4));
+    let r = run(&mut m, &mut world, &close);
     assert_eq!(r.raw_result, Ok(()));
     let requests = calls_to(vrf());
     assert_eq!(requests.len(), 1);
@@ -2020,11 +2092,12 @@ fn two_players_at_one_table_are_paid_on_one_ball() {
     // Nobody sat at the table (they bet from wherever they are): once the ball has been on show,
     // the tick stops the wheel.
     assert!(ticks_scheduled().is_empty(), "an answer in time leaves the result's end where it was");
-    let r = run(&mut m, &mut world, &tick(0, 4));
+    let end = own_tick(0, 4, next);
+    let r = run(&mut m, &mut world, &end);
     assert_eq!(r.raw_result, Ok(()));
     assert!(calls_to(magic()).is_empty(), "still on show: the arming fire does nothing");
     m.sysvars.clock.unix_timestamp = next;
-    let r = run(&mut m, &mut world, &tick(0, 4));
+    let r = run(&mut m, &mut world, &end);
     assert_eq!(r.raw_result, Ok(()));
     assert!(calls_to(magic()).is_empty(), "the task's last fire: nothing to cancel, nothing to schedule");
     assert_eq!(Wheel::after(0, &world).table.deadline, 0, "stopped");
@@ -2253,7 +2326,7 @@ fn the_first_player_to_sit_at_a_new_table_makes_it_and_starts_the_wheel() {
     let result = sit(&ix, &Wheel::none(1), &[(seated_key(1), Player::no_spin()), (seated_permission(1), no_permission())]);
     assert_eq!(result.raw_result, Ok(()));
     let sizes: Vec<u32> = magic_calls(12).iter().map(|c| u32::from_le_bytes(c[4..8].try_into().unwrap())).collect();
-    assert_eq!(sizes, vec![Table::SIZE as u32, Bettors::SIZE as u32, Seated::SIZE as u32], "the table, its bettors, who is seated");
+    assert_eq!(sizes, vec![Table::WITH_TERMS as u32, Bettors::SIZE as u32, Seated::SIZE as u32], "the table, its bettors, who is seated");
     let (_, list_permission) = result.resulting_accounts.iter().find(|(k, _)| *k == seated_permission(1)).unwrap();
     assert_eq!(members_of(&list_permission.data), seated_members(), "no player: who sits where is hidden from the wheel");
     let w = Wheel::after(1, &result.resulting_accounts);
@@ -2340,7 +2413,7 @@ fn the_wheel_rolls_on_while_anyone_is_seated_and_stops_when_nobody_is() {
     let mut shown = Wheel::landed(0, 9);
     shown.table.deadline = NOW;
     let fire = |list: [(Pubkey, Account); 2]| {
-        let ix = tick(0, 9);
+        let ix = own_tick(0, 9, NOW);
         let mut known = shown.accounts().to_vec();
         known.extend(list);
         mollusk().process_instruction(&ix, &named(&ix, &known))
@@ -2372,15 +2445,8 @@ fn the_wheel_rolls_on_while_anyone_is_seated_and_stops_when_nobody_is() {
     assert_eq!(Wheel::after(0, &result.resulting_accounts).table.deadline, 0);
     assert!(magic_calls(6).is_empty() && magic_calls(7).is_empty());
 
-    // A task from before the seated list (one account fewer) stops the wheel too.
-    let mut ix = tick(0, 9);
-    ix.accounts.pop();
-    let result = mollusk().process_instruction(&ix, &named(&ix, &shown.accounts()));
-    assert_eq!(result.raw_result, Ok(()));
-    assert_eq!(Wheel::after(0, &result.resulting_accounts).table.deadline, 0);
-
     // Another table's list is refused.
-    let mut ix = tick(0, 9);
+    let mut ix = own_tick(0, 9, NOW);
     ix.accounts[10].pubkey = seated_key(1);
     let mut known = shown.accounts().to_vec();
     known.extend(seated(1, &[(ada, NOW)]));
@@ -2426,9 +2492,16 @@ fn a_round_nobody_bet_in_lands_its_ball_on_the_table() {
 
 use roulette::instructions::resolve_pull_back::ResolvePullBack;
 
+/// The fixture spin's stake, which a pull-back's request prices it on.
+const FIXTURE_STAKE: u64 = SOL / 10 + SOL / 100;
+
 fn resolve_pull_back(player: &Player, generation: u64, keep: Vec<PlaceBet>, table_id: u64) -> Instruction {
+    resolve_pull_back_on(player, generation, keep, table_id, FIXTURE_STAKE)
+}
+
+fn resolve_pull_back_on(player: &Player, generation: u64, keep: Vec<PlaceBet>, table_id: u64, seen: u64) -> Instruction {
     let mut data = 30u64.to_le_bytes().to_vec();
-    data.extend(borsh::to_vec(&ResolvePullBack { human: core_key(&player.user), generation, keep }).unwrap());
+    data.extend(borsh::to_vec(&ResolvePullBack { human: core_key(&player.user), generation, keep, seen }).unwrap());
     Instruction::new_with_bytes(
         program(),
         &data,
@@ -2525,6 +2598,21 @@ fn only_chips_down_come_back_and_only_while_the_round_takes_bets() {
     let mut unsigned = resolve_pull_back(&player, 3, vec![RED], 0);
     unsigned.accounts[1].is_signer = false;
     assert!(mollusk().process_instruction(&unsigned, &named(&unsigned, &known)).raw_result.is_err());
+}
+
+#[test]
+#[ignore = "needs cargo build-sbf"]
+fn a_pull_back_is_refused_once_the_layout_moved_under_it() {
+    // The wallet's and the session key's receipts can settle in one transaction: a pull-back
+    // priced on 0.11 down, settling after another settle left 0.1, would refund on a layout its
+    // receipt never saw. It is refused, and the whole transaction with it.
+    let player = Player::new();
+    let ix = resolve_pull_back_on(&player, 3, vec![], 0, FIXTURE_STAKE + SOL / 100);
+    let mut known = Wheel::betting(0, 9, NOW + 5, &[player.spin]).accounts().to_vec();
+    known.push((player.spin, waiting(&player, 0, 9, [0; 32])));
+    known.push((pda(&[b"analytics"]), books_with(FIXTURE_STAKE, 1)));
+    let result = mollusk().process_instruction(&ix, &named(&ix, &known));
+    assert_eq!(result.raw_result, custom(roulette::error::GameError::LayoutMoved as u32));
 }
 
 fn request_pull_back(player: &Player, signer: &Pubkey, keep: Vec<PlaceBet>) -> Instruction {

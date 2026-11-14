@@ -16,7 +16,10 @@ use crate::state::table::{Bettors, Table};
 /// spin keeps only the layout named. A layout taken back whole leaves the round — off the table's
 /// list of bettors, the spin collected and free for the next bet — and the floor shows the chips
 /// gone; one taken back in part rides the ball with what is left. The refund is computed again
-/// here, from the spin as it stands, the same way the request computed it.
+/// here, from the spin as it stands, the same way the request computed it — and only from the
+/// stake the request priced it on: two receipts can settle in one transaction (the wallet's and
+/// the session key's), so a layout moved by the other since this request is refused, or this
+/// refund would be priced on a layout its receipt never saw.
 /// Accounts: [receipt, vault_authority (signer), house, spin, table, bettors, analytics]
 #[derive(BorshDeserialize, BorshSerialize)]
 pub struct ResolvePullBack {
@@ -24,6 +27,8 @@ pub struct ResolvePullBack {
     /// The bet the request was made on: a pull-back for an earlier bet on this spin is refused.
     pub generation: u64,
     pub keep:       Vec<PlaceBet>,
+    /// The spin's stake the request priced the refund on.
+    pub seen:       u64,
 }
 
 impl ResolvePullBack {
@@ -55,6 +60,9 @@ impl ResolvePullBack {
         }
         if spin.status != SpinStatus::Bought as u64 || spin.round == 0 || spin.generation != self.generation {
             return Err(CoreError::WrongStatus.into());
+        }
+        if spin.stake != self.seen {
+            return Err(crate::error::GameError::LayoutMoved.into());
         }
         open_round(program_id, table_account, spin)?;
         let (kept, back) = refund(spin, &terms, &self.keep)?;

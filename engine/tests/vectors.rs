@@ -34,7 +34,11 @@ fn wagers(layout: &Value) -> Vec<Wager> {
 fn every_seed_lands_where_the_vectors_say() {
     let v = vectors();
     let spins = v["spins"].as_array().unwrap();
-    assert_eq!(spins.len(), 64);
+    assert!(spins.len() >= 64);
+    let mut pockets: Vec<u64> = spins.iter().map(|s| s["pocket"].as_u64().unwrap()).collect();
+    pockets.sort();
+    pockets.dedup();
+    assert_eq!(pockets, (0..POCKETS as u64).collect::<Vec<_>>(), "every pocket pinned, 00 among them");
     for s in spins {
         let seed = bytes(s["bytes"].as_str().unwrap());
         assert_eq!(spin(&seed) as u64, s["pocket"].as_u64().unwrap(), "seed {}", s["seed"]);

@@ -3,11 +3,15 @@
 //! operate every game on the shelf.
 
 use casino_core::chain::*;
-use casino_core::ids::{DEV_KEY, OPS_KEY, OPS_ONLY};
+use casino_core::ids::{OPS_KEY, OPS_ONLY};
 use casino_core::permission;
 use casino_core::Casino;
 
 use crate::Roulette;
+
+/// The dev key, `devXX…` since 2026-11-11. casino-core's `DEV_KEY` is still the compromised
+/// `691a…`, which must not read the books: written out here until casino-core moves.
+pub const DEV_KEY: Pubkey = Pubkey::from_str_const("devXX1gTXh7fNSsbhrcVHGR2qmPnQD6TZRcNaUtxvKp");
 
 /// Who may read the analytics counters on the TEE: the dev key (its token feeds the hosted
 /// analytics watcher) and the ops key. Reading is all the dev key does here — it signs no admin
@@ -40,6 +44,7 @@ pub const EXECUTOR: Pubkey = Pubkey::from_str_const("EzEb1h9d5ShE1ub6Jdhr3B8FQrA
 /// a queue from them; a hand-cranked `Tick` may name another.
 pub const ORACLE_QUEUE: Pubkey = Pubkey::from_str_const("5hBR571xnXppuCPveTrctfTU7tJLSN94nq7kv7FRK5Tc");
 pub const SLOT_HASHES: Pubkey = Pubkey::from_str_const("SysvarS1otHashes111111111111111111111111111");
+pub const SYSTEM_PROGRAM: Pubkey = Pubkey::from_str_const("11111111111111111111111111111111");
 
 /// How long a table takes bets once a round is open. While anyone is seated the wheel rolls on by
 /// itself — betting, the ball, its result, the next betting — whether or not anyone bets; every bet
@@ -84,6 +89,8 @@ mod tests {
     fn only_the_ops_key_signs_admin_instructions() {
         assert!(Roulette::is_admin(&OPS_KEY));
         assert!(!Roulette::is_admin(&DEV_KEY), "the dev key is a hot wallet");
+        assert!(!Roulette::is_admin(&casino_core::ids::DEV_KEY), "the compromised 691a key");
+        assert!(!ANALYTICS_READERS.contains(&casino_core::ids::DEV_KEY), "691a reads nothing");
         assert!(!Roulette::is_admin(&Pubkey::from_str_const("GqJs9BAtFcxYGB6z1fsSsnnAsMfY7g971pRNKwVsSLuP")), "the old test admin");
     }
 

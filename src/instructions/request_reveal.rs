@@ -32,6 +32,7 @@ impl RequestReveal {
         vrf_program: &AccountInfo,
     ) -> ProgramResult {
         let program_id = &crate::ID;
+        crate::utils::round::require_vrf(oracle_queue, slot_hashes, system_program, vrf_program)?;
 
         let house_bump = pda::validate(program_id, house, &[b"house"])?;
         let identity_bump = pda::validate(program_id, identity, &[b"identity"])?;

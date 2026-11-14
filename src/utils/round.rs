@@ -6,11 +6,12 @@
 use casino_core::chain::*;
 use casino_core::ids::VRF_PROGRAM;
 use casino_core::magicblock::{MAGIC_CONTEXT_ID, MAGIC_PROGRAM_ID};
-use casino_core::magicblock::create_ephemeral_account;
+use casino_core::magicblock::{create_ephemeral_account, resize_ephemeral_account};
 use casino_core::{observe, pda, permission, task, vrf, CoreError};
 
-use crate::constants::{EXECUTOR, HOUSE, IDENTITY, ORACLE_QUEUE, PRIVATE_CASINO, SLOT_HASHES};
-use crate::state::table::{Bettors, Seated, Table};
+use crate::constants::{EXECUTOR, HOUSE, IDENTITY, ORACLE_QUEUE, PRIVATE_CASINO, SLOT_HASHES, SYSTEM_PROGRAM};
+use crate::state::config::{Config, TableConfig};
+use crate::state::table::{Bettors, Phase, RoundTerms, Seated, Table};
 use crate::RouletteInstruction as ix;
 
 /// `["seated", id]`.
@@ -124,8 +125,13 @@ pub fn make_wheel(
         return Err(CoreError::InvalidPDA.into());
     }
     if table.data_len() == 0 {
-        create_ephemeral_account(house, table, ephemeral_vault, magic_program, Table::SIZE as u32, &[house_seeds, &[b"table", &id, &[table_bump]]])?;
+        create_ephemeral_account(house, table, ephemeral_vault, magic_program, Table::WITH_TERMS as u32, &[house_seeds, &[b"table", &id, &[table_bump]]])?;
         table.try_borrow_mut_data()?[..Table::SIZE].copy_from_slice(bytemuck::bytes_of(&Table::new(table_id)));
+    } else if table.data_len() < Table::WITH_TERMS {
+        // A table from before the round's terms were kept on it: grown in place, the house
+        // sponsoring the difference. The room after it reads as no round's terms yet.
+        resize_ephemeral_account(house, table, ephemeral_vault, magic_program, Table::WITH_TERMS as u32, &[house_seeds])?;
+        table.try_borrow_mut_data()?[Table::SIZE..].fill(0);
     }
     let bettors_seeds: &[&[u8]] = &[b"bettors", &id, &[bettors_bump]];
     if bettors.data_len() == 0 {
@@ -252,4 +258,42 @@ pub fn caller_seed(table: &Pubkey, round: u64) -> [u8; 32] {
         seed[i] ^= b;
     }
     seed
+}
+
+/// The terms a bet placed now is priced by: the copy the round open took at its first bet, or the
+/// shelf's, for a bet that opens the round or is its first — which `round_terms` then copies.
+pub fn bet_terms(config: &AccountInfo, table: &AccountInfo, table_id: u64) -> Result<TableConfig, ProgramError> {
+    if table.data_len() >= Table::SIZE {
+        let t = Table::read(table)?;
+        let open = t.phase() == Phase::Betting && unix_timestamp()? < t.deadline;
+        if let Some(kept) = Table::round_terms(table)?.filter(|kept| open && kept.round == t.round) {
+            return Ok(kept.terms);
+        }
+    }
+    Ok(*Config::item(config, table_id)?)
+}
+
+/// The round's terms, copied from the shelf by the round's first bet and read back by every bet
+/// after it. The table must have room for them (`make_wheel` sees to it).
+pub fn round_terms(config: &AccountInfo, table: &AccountInfo, table_id: u64, round: u64) -> Result<TableConfig, ProgramError> {
+    if let Some(kept) = Table::round_terms(table)?.filter(|kept| kept.round == round) {
+        return Ok(kept.terms);
+    }
+    let terms = *Config::item(config, table_id)?;
+    Table::write_round_terms(table, &RoundTerms { round, terms })?;
+    Ok(terms)
+}
+
+/// A VRF request is signed by the house and the program's identity, so it may only go to
+/// MagicBlock's VRF program, on the oracle queue every round names, with the real sysvar and
+/// system program: any other program named there would act with the house's signature.
+pub fn require_vrf(oracle_queue: &AccountInfo, slot_hashes: &AccountInfo, system_program: &AccountInfo, vrf_program: &AccountInfo) -> ProgramResult {
+    if *vrf_program.address() != VRF_PROGRAM
+        || *oracle_queue.address() != ORACLE_QUEUE
+        || *slot_hashes.address() != SLOT_HASHES
+        || *system_program.address() != SYSTEM_PROGRAM
+    {
+        return Err(ProgramError::IncorrectProgramId);
+    }
+    Ok(())
 }

@@ -8,7 +8,6 @@ use crate::instructions::request_bet::PlaceBet;
 use crate::instructions::resolve_bet::{place, Felt, Placer, Placing};
 use crate::state::spin::{Spin, SpinStatus};
 use crate::state::table::Table;
-use crate::state::Config;
 use crate::utils::layout;
 
 /// "My layout for this round is `bets`": the player's whole layout, not a change to it. One
@@ -78,8 +77,10 @@ impl SetLayout {
         }
         pda::validate(program_id, spin_account, &[b"spin", user.address().as_ref()])?;
 
-        let terms = Config::item(config_account, self.table_id)?;
-        let stake = if self.bets.is_empty() { 0 } else { layout::check(terms, &layout::merge(&[], &self.bets)?)? };
+        pda::validate(program_id, table_account, &[b"table", &Table::seeds(self.table_id)])?;
+        // Priced by the round's terms, as its settle will be.
+        let terms = crate::utils::round::bet_terms(config_account, table_account, self.table_id)?;
+        let stake = if self.bets.is_empty() { 0 } else { layout::check(&terms, &layout::merge(&[], &self.bets)?)? };
 
         // What is down this round.
         let mut down = 0;
@@ -93,7 +94,6 @@ impl SetLayout {
             }
             if head.status == SpinStatus::Bought as u64 && Spin::is_observed(spin_account) {
                 let s = Spin::load(spin_account)?;
-                pda::validate(program_id, table_account, &[b"table", &Table::seeds(self.table_id)])?;
                 let open = s.table_id == self.table_id
                     && s.round != 0
                     && table_account.data_len() > 0

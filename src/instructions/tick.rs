@@ -9,11 +9,12 @@ use crate::utils::round;
 /// The table's round running itself, fired at its deadlines and nowhere between: the round's one
 /// task (`tick_id`) lands on the betting's close, and is scheduled again from that fire, under the
 /// same id, to land on the result's end (`round::at`). Every move is gated by the phase and the
-/// clock — except the task's own landing fire, signed by the house's crank executor, which is the
-/// deadline it was armed for (its data names it) whatever the rollup's clock reads. The
-/// scheduler's at-once arming fire is only noted (`Bettors::arming`), and a fire for a deadline
-/// the table has moved past does nothing. Permissionless: anyone holding the same accounts may
-/// crank a round whose task was lost, once the clock is past its deadline.
+/// clock. Only the task fires it, signed by the house's crank executor: a fire is the deadline it
+/// was armed for (its data names it) whatever the rollup's clock reads. The scheduler's at-once
+/// arming fire is only noted (`Bettors::arming`), and a fire for a deadline the table has moved
+/// past does nothing. Nobody else may tick — a wheel whose task ran out is started again by the
+/// next player to sit or bet (`Table::stopped`). The VRF accounts are pinned (`round::require_vrf`):
+/// the house signs the request.
 ///
 /// At the betting deadline the round closes — no bet joins it from then on — and the house asks
 /// the VRF for the ball, the callback named with the table and every spin in the round; a round
@@ -32,8 +33,8 @@ use crate::utils::round;
 ///            oracle_queue (w), slot_hashes, system_program, vrf_program, seated?, executor (s)?]
 pub struct Tick {
     pub round: u64,
-    /// The deadline the round's task was scheduled to land on. A task from before this build, or
-    /// a hand crank, names none.
+    /// The deadline the round's task was scheduled to land on. A task from before deadlines names
+    /// none, and does nothing but stop once the table has moved on.
     pub deadline: Option<i64>,
 }
 
@@ -84,6 +85,12 @@ impl Tick {
         if *house.address() != HOUSE || *identity.address() != IDENTITY {
             return Err(CoreError::InvalidPDA.into());
         }
+        // Only the round's own task runs the wheel: a tick is fired by the scheduler, signed by
+        // the house's crank executor, and by nobody else.
+        if !executor.is_some_and(|e| e.is_signer() && *e.address() == EXECUTOR) {
+            return Err(CoreError::Unauthorized.into());
+        }
+        round::require_vrf(oracle_queue, slot_hashes, system_program, vrf_program)?;
         let house_seeds: &[&[u8]] = &[b"house", &[HOUSE_BUMP]];
 
         let t = Table::load_mut(table_account)?;
@@ -104,19 +111,16 @@ impl Tick {
         let mut now = unix_timestamp()?;
         let seated = seated_account.map(|s| *s.address()).unwrap_or_default();
         let b = Bettors::load_mut(bettors_account)?;
-        // The round's own task, signed by the house's crank executor: its fire is the deadline it
-        // was armed for, whatever the rollup's clock reads — but not the scheduler's at-once
-        // arming fire, which is only noted, and not a fire for a deadline the table has moved past.
-        // Anyone else needs the clock past the deadline, so nobody closes betting early.
-        if executor.is_some_and(|e| e.is_signer() && *e.address() == EXECUTOR) {
-            if b.arming != 0 {
-                b.arming = 0;
-                return Ok(());
-            }
-            match self.deadline {
-                Some(deadline) if deadline != 0 && deadline == t.deadline => now = now.max(deadline),
-                _ => return Ok(()),
-            }
+        // The fire is the deadline it was armed for, whatever the rollup's clock reads — but not
+        // the scheduler's at-once arming fire, which is only noted, and not a fire for a deadline
+        // the table has moved past.
+        if b.arming != 0 {
+            b.arming = 0;
+            return Ok(());
+        }
+        match self.deadline {
+            Some(deadline) if deadline != 0 && deadline == t.deadline => now = now.max(deadline),
+            _ => return Ok(()),
         }
         // Schedules `round`'s task to land on `deadline`, and notes whether its at-once fire is
         // still to come.
