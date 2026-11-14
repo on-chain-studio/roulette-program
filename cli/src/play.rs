@@ -5,6 +5,7 @@
 use anyhow::{bail, Result};
 use casino_core::ids::{PERMISSION_PROGRAM, VAULT_PROGRAM, VRF_PROGRAM};
 use casino_core::permission;
+use casino_core::referral::Referrer;
 use casino_ops::magicblock::{EPHEMERAL_VAULT, MAGIC_CONTEXT, MAGIC_PROGRAM, SLOT_HASHES, VRF_EPHEMERAL_QUEUE};
 use casino_ops::vault::{self, SYSTEM_PROGRAM};
 use casino_ops::{sol, Chain, Endpoint, Instruction, Keypair, Player, Pubkey, Signer, Treasury};
@@ -49,11 +50,17 @@ struct Round<'p, 'c> {
     at: Endpoint,
     /// Bet as the browser does, with `SetLayout`, rather than `RequestBet`.
     by_layout: bool,
+    /// A referral code: read only while the player's spin is not linked yet.
+    referrer: Option<Pubkey>,
 }
 
 impl Round<'_, '_> {
     fn user(&self) -> Pubkey {
         self.player.key()
+    }
+
+    fn referrer(&self) -> Referrer {
+        Referrer(self.referrer.map(|r| r.to_bytes()))
     }
 
     async fn spin(&self) -> Result<Option<Spin>> {
@@ -70,7 +77,7 @@ impl Round<'_, '_> {
         let (user, session) = (self.user(), self.player.session.pubkey());
         let request = built(generated::Roulette::request_bet_instruction(
             session, user, config(), house(), self.player.receipt(), EPHEMERAL_VAULT, MAGIC_PROGRAM, VAULT_PROGRAM,
-            Treasury::house::<Roulette>().ledger, MAGIC_CONTEXT, RequestBet { table_id: table, bets: bets.clone() },
+            Treasury::house::<Roulette>().ledger, MAGIC_CONTEXT, RequestBet { table_id: table, bets: bets.clone(), referrer: self.referrer() },
         ))?;
         // The spin's permission rides along: the settle callback makes the spin private to the
         // wallet the moment it carries a layout. So do the table's wheel, its private list of the
@@ -81,7 +88,7 @@ impl Round<'_, '_> {
             self.player.receipt(), vault::authority(), config(), house(), spin_of(&user), EPHEMERAL_VAULT, MAGIC_PROGRAM,
             analytics(), permission::address(&spin_of(&user)), PERMISSION_PROGRAM, table_of(table), bettors_of(table),
             permission::address(&bettors_of(table)), MAGIC_CONTEXT, [],
-            ResolveBet { human: user, table_id: table, consenter: session, bets },
+            ResolveBet { human: user, table_id: table, consenter: session, bets, referrer: self.referrer() },
         ))?;
         self.player.play(&self.at, &[request, self.player.settle::<Roulette>(resolve)]).await?;
         Ok(())
@@ -99,14 +106,14 @@ impl Round<'_, '_> {
         let request = built(generated::Roulette::set_layout_instruction(
             session, user, config(), house(), self.player.receipt(), EPHEMERAL_VAULT, MAGIC_PROGRAM, VAULT_PROGRAM,
             Treasury::house::<Roulette>().ledger, MAGIC_CONTEXT, spin_of(&user), table_of(table),
-            SetLayout { table_id: table, version, bets: bets.clone() },
+            SetLayout { table_id: table, version, bets: bets.clone(), referrer: self.referrer() },
         ))?;
         let seated = solarium_client::wire::AccountMeta::new(crate::seated_of(table), false);
         let resolve = built(generated::Roulette::resolve_set_layout_instruction(
             self.player.receipt(), vault::authority(), config(), house(), spin_of(&user), EPHEMERAL_VAULT, MAGIC_PROGRAM,
             analytics(), permission::address(&spin_of(&user)), PERMISSION_PROGRAM, table_of(table), bettors_of(table),
             permission::address(&bettors_of(table)), MAGIC_CONTEXT, [seated],
-            ResolveSetLayout { human: user, table_id: table, consenter: session, version, down: 0, bets },
+            ResolveSetLayout { human: user, table_id: table, consenter: session, version, down: 0, bets, referrer: self.referrer() },
         ))?;
         self.player.play(&self.at, &[join, request, self.player.settle::<Roulette>(resolve)]).await?;
         Ok(())
@@ -176,9 +183,11 @@ impl Round<'_, '_> {
             user, house(), spin_of(&user), self.player.receipt(), EPHEMERAL_VAULT, MAGIC_PROGRAM, VAULT_PROGRAM, session,
             Treasury::house::<Roulette>().ledger, MAGIC_CONTEXT,
         ))?;
+        // The magic context rides along so the collect can schedule a linked spin's credit.
+        let magic_context = solarium_client::wire::AccountMeta::new(MAGIC_CONTEXT, false);
         let resolve = built(generated::Roulette::resolve_collect_instruction(
             self.player.receipt(), vault::authority(), house(), spin_of(&user), EPHEMERAL_VAULT, MAGIC_PROGRAM, analytics(),
-            ResolveCollect { human: user },
+            [magic_context], ResolveCollect { human: user },
         ))?;
         self.player.play(&self.at, &[request, self.player.settle::<Roulette>(resolve)]).await?;
         self.wait(COLLECTED, "the spin collected").await.map(|_| ())
@@ -217,7 +226,7 @@ impl Round<'_, '_> {
     }
 }
 
-pub async fn play(chain: &Chain, wallet: &Keypair, table: u64, close: bool, by_layout: bool) -> Result<()> {
+pub async fn play(chain: &Chain, wallet: &Keypair, table: u64, close: bool, by_layout: bool, referrer: Option<Pubkey>) -> Result<()> {
     let Some(terms) = crate::tables_on_chain(chain).await?.into_iter().nth(table as usize) else {
         bail!("table {table} is not on the shelf");
     };
@@ -231,7 +240,7 @@ pub async fn play(chain: &Chain, wallet: &Keypair, table: u64, close: bool, by_l
     // Enough for this layout and a leftover's; a deposit tops up only the shortfall.
     let live = player.ready(stake * 4, |m| println!("  ✅ {m}")).await?;
     println!("  ✅ live on the rollup with {live} lamports");
-    let round = Round { player: &player, at: player.rollup().await?, by_layout };
+    let round = Round { player: &player, at: player.rollup().await?, by_layout, referrer };
 
     println!("2. bet");
     if round.finish_leftover().await? {

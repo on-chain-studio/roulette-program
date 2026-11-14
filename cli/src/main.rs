@@ -10,6 +10,8 @@
 //! roulette-ops play [table]    one real spin end to end on devnet, in the table's round
 //! roulette-ops status | shelf | analytics | spin [player] | table [id]
 //! roulette-ops tick [id]       crank a table's round by hand (permissionless)
+//! roulette-ops referral [wallet]        a player's referral: who referred them, what they are owed
+//! roulette-ops claim-referral <wallet>   the house pays what the wallet is owed as a referrer
 //! roulette-ops add-caller <key> --treasury house | --seed analytics
 //! roulette-ops seated-permission [id]   a table's seated list's permission up to the program's members
 //! roulette-ops sync-analytics-permission   the analytics permission back to the program's list
@@ -30,6 +32,8 @@ use casino_ops::magicblock::{EPHEMERAL_VAULT, MAGIC_CONTEXT, MAGIC_PROGRAM};
 use casino_ops::ops::Setup;
 use casino_ops::vault::SYSTEM_PROGRAM;
 use casino_ops::{keys, lamports, short, sol, AdminCommand, Chain, Game, Instruction, Net, Ops, Pubkey, Signer};
+use casino_core::referral::{self, Counters, Referral};
+use casino_ops::Player;
 use clap::{Parser, Subcommand};
 use roulette::instructions::close_spin::CloseSpin;
 use roulette::instructions::initialize::Initialize;
@@ -251,8 +255,14 @@ enum Command {
         #[arg(default_value_t = 0)]
         id: u64,
     },
-    /// Admin: drops a stranded spin and returns its rent to the house. Rollup.
+    /// Admin: drops a stranded spin and returns its rent to the house. A spin whose player is
+    /// owed referral earnings is refused: those are claimed instead, and it closes once paid. Rollup.
     CloseSpin { player: String },
+    /// A player's referral section: who referred them, and what they are owed and have earned as
+    /// a referrer. Read as the player — a spin is private to them on the TEE — the admin by default.
+    Referral { wallet: Option<PathBuf> },
+    /// Asks the house to pay what this wallet is owed as a referrer into its ledger; the wallet signs.
+    ClaimReferral { wallet: PathBuf },
     /// Admin: rewrites the analytics permission to exactly the members the program names — the
     /// program, the vault, the analytics readers and the casino floor — dropping anyone else.
     /// Sent wherever the permission lives; a no-op once it already matches.
@@ -287,6 +297,10 @@ enum Command {
         /// Bet as the browser does: sit, then `SetLayout` with the seated list on its settle.
         #[arg(long)]
         set_layout: bool,
+        /// A referral code: the referrer's player account in any game, as `referral` prints it.
+        /// Read only while the player's spin is not linked yet.
+        #[arg(long)]
+        referrer: Option<Pubkey>,
     },
     #[command(flatten)]
     Admin(AdminCommand),
@@ -431,6 +445,11 @@ async fn main() -> Result<()> {
                 let name = if row.mint == [0; 32] { "SOL".to_string() } else { short(Pubkey::new_from_array(row.mint)) };
                 println!("  paid out    {name} {}", if row.mint == [0; 32] { sol(row.amount) } else { row.amount.to_string() });
             }
+            let mut data = live.account.as_ref().map(|account| account.data.clone()).unwrap_or_default();
+            match referral::counters(&mut data, Analytics::WITH_INTAKE) {
+                Some(c) => print_counters(c),
+                None => println!("  referrals   not counted yet — `undelegate-pda analytics`, `initialize`, `delegate-pda analytics`"),
+            }
             Ok(())
         }
         Command::Spin { player } => {
@@ -496,9 +515,42 @@ async fn main() -> Result<()> {
                 println!("⏭  no spin for {user}");
                 return Ok(());
             }
-            let ix = built(generated::Roulette::close_spin_instruction(admin, house(), spin_of(&user), EPHEMERAL_VAULT, MAGIC_PROGRAM, CloseSpin { user }))?;
-            rollup.send(&[ix], &[&chain.admin]).await?;
-            println!("✅ the spin of {user} is closed, its rent back with the house");
+            let ix = built(generated::Roulette::close_spin_instruction(admin, house(), spin_of(&user), EPHEMERAL_VAULT, MAGIC_PROGRAM, analytics(), CloseSpin { user }))?;
+            match rollup.send(&[ix], &[&chain.admin]).await {
+                Ok(_) => println!("✅ the spin of {user} is closed, its rent back with the house"),
+                // What a referrer is owed lives on their spin: it is paid out first, then closed.
+                Err(e) if format!("{e:#}").contains(STILL_OWED) => {
+                    let claim = built(generated::Roulette::claim_referral_instruction(admin, user, house(), spin_of(&user), MAGIC_CONTEXT, MAGIC_PROGRAM))?;
+                    rollup.send(&[claim], &[&chain.admin]).await?;
+                    println!("⏸  {user} is owed referral earnings: claimed — the house's task pays them; run close-spin again once it has");
+                }
+                Err(e) => return Err(e),
+            }
+            Ok(())
+        }
+        Command::Referral { wallet } => {
+            let wallet = match wallet { Some(path) => keys::read(&path)?, None => chain.admin.insecure_clone() };
+            let user = wallet.pubkey();
+            let player = Player::new(&chain, &wallet, roulette::ID);
+            let rollup = player.rollup().await?;
+            let Some(account) = rollup.account(&spin_of(&user)).await? else {
+                println!("no spin for {user}");
+                return Ok(());
+            };
+            match (account.data.len() == Spin::OBSERVED_SIZE).then(|| Referral::read(&account.data, Spin::REFERRAL_AT)).flatten() {
+                Some(r) => print_referral(&user, &spin_of(&user), &r),
+                None => println!("the spin of {user} is from before referrals: its next bet adds the section"),
+            }
+            Ok(())
+        }
+        Command::ClaimReferral { wallet } => {
+            let wallet = keys::read(&wallet)?;
+            let player = Player::new(&chain, &wallet, roulette::ID);
+            let user = wallet.pubkey();
+            let at = player.rollup().await?;
+            let ix = built(generated::Roulette::claim_referral_instruction(user, user, house(), spin_of(&user), MAGIC_CONTEXT, MAGIC_PROGRAM))?;
+            at.send(&[ix], &[&wallet]).await?;
+            println!("✅ claimed: the house's task pays {user} what it is owed");
             Ok(())
         }
         Command::SyncAnalyticsPermission => {
@@ -534,15 +586,32 @@ async fn main() -> Result<()> {
             println!("✅ table {id}'s seated permission names the program, {}: {}", members.iter().map(|k| short(*k)).collect::<Vec<_>>().join(", "), short(signature));
             Ok(())
         }
-        Command::Play { table, close, wallet, set_layout } => {
+        Command::Play { table, close, wallet, set_layout, referrer } => {
             let wallet = match wallet {
                 Some(path) => keys::read(&path)?,
                 None => chain.admin.insecure_clone(),
             };
-            play::play(&chain, &wallet, table, close, set_layout).await
+            play::play(&chain, &wallet, table, close, set_layout, referrer).await
         }
         Command::Admin(command) => command.run::<Roulette>(&chain).await,
     }
+}
+
+/// `StillOwed`: the spin's player has referral earnings to be paid before it may close.
+const STILL_OWED: &str = "Custom(20)";
+
+fn print_counters(c: &Counters) {
+    println!("  referred    {} players  ·  unreferred {}", c.players_referred, c.players_unreferred);
+    println!("  referrers   owed {} lamports  ·  earned {} lamports", c.owed, c.earned);
+}
+
+fn print_referral(user: &Pubkey, code: &Pubkey, r: &Referral) {
+    match r.referrer() {
+        Some(by) => println!("{user}  linked to the spin {by} since {}", r.since),
+        None => println!("{user}  not referred"),
+    }
+    println!("  referral code: {code}");
+    println!("  as a referrer: owed {} lamports, earned {} lamports", r.owed, r.earned);
 }
 
 #[cfg(test)]
@@ -615,7 +684,7 @@ mod tests {
             Pubkey::new_from_array([4; 32]), Pubkey::new_from_array([5; 32]), config(), house(), spin_of(&user), EPHEMERAL_VAULT,
             MAGIC_PROGRAM, analytics(), permission::address(&spin_of(&user)), PERMISSION_PROGRAM, table_of(1), bettors_of(1),
             permission::address(&bettors_of(1)), MAGIC_CONTEXT, [],
-            roulette::instructions::resolve_bet::ResolveBet { human: user, table_id: 1, consenter: user, bets: vec![] },
+            roulette::instructions::resolve_bet::ResolveBet { human: user, table_id: 1, consenter: user, bets: vec![], referrer: casino_core::referral::Referrer(None) },
         )
         .unwrap();
         assert_eq!(number(&resolve), 17);

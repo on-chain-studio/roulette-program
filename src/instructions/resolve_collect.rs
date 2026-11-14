@@ -1,7 +1,7 @@
 use borsh::{BorshDeserialize, BorshSerialize};
 use casino_core::chain::*;
-use casino_core::magicblock::EPHEMERAL_VAULT_ID;
-use casino_core::{observe, pda, receipt, referral, CoreError};
+use casino_core::magicblock::{EPHEMERAL_VAULT_ID, MAGIC_CONTEXT_ID, MAGIC_PROGRAM_ID};
+use casino_core::{observe, pda, receipt, CoreError};
 
 use crate::instructions::credit_referral::credit_stake;
 use crate::instructions::request_collect::payout;
@@ -29,7 +29,7 @@ impl ResolveCollect {
         house: &AccountInfo,
         spin_account: &AccountInfo,
         ephemeral_vault: &AccountInfo,
-        _magic_program: &AccountInfo,
+        magic_program: &AccountInfo,
         analytics_account: &AccountInfo,
         rest: &[AccountInfo],
     ) -> ProgramResult {
@@ -69,6 +69,12 @@ impl ResolveCollect {
         Spin::load_mut(spin_account)?.status = SpinStatus::Collected as u64;
         // Paid out: the floor shows the ball and what it paid until the next bet, settled.
         Spin::observe(spin_account, observe::SETTLED, amount)?;
-        credit_stake(spin_account, house, house_bump, referral::magic_accounts(rest))
+        // The house signs the schedule into the magic program, so it must be the real one.
+        let magic = rest
+            .iter()
+            .find(|a| *a.address() == MAGIC_CONTEXT_ID)
+            .filter(|_| *magic_program.address() == MAGIC_PROGRAM_ID)
+            .map(|context| (context, magic_program));
+        credit_stake(spin_account, house, house_bump, magic)
     }
 }
