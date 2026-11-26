@@ -59,7 +59,7 @@ changes nothing about a bet already down; the next round takes the new terms.
 | `["table", id]` | The wheel at table `id`: its round, phase and deadline, the last ball (number and seed), the 32 numbers before it, then the terms of its round. 200 bytes, **public**, ephemeral, made by the table's first bet or sit-down and kept. Never who bet. |
 | `["bettors", id]` | The spins in the table's round, at most 12. **Private.** |
 | `["seated", id]` | Who is sitting at the table, at most 8, and when each was last seen. **Private.** |
-| `["spin", user]` | The player's spin, ephemeral and reused from bet to bet: `[Spin 408][terms 72][referral 64][trailer 344]`, 888 bytes. **Private**: its permission names the player, the vault and the casino floor. |
+| `["spin", user]` | The player's spin, ephemeral and reused from bet to bet: `[Spin 408][terms 72][referral 64][quests 16][trailer 344]`, 904 bytes. **Private**: its permission names the player, the vault and the casino floor. |
 | `["identity"]` | The program's VRF identity. |
 
 The fixed accounts (config, analytics, the house and its ledger, the identity, the house's crank
@@ -140,6 +140,14 @@ by the house's payout or by a collect that names the Magic context. SOL tables o
 claims what they are owed (`ClaimReferral` 39) and the house's task pays it into their ledger
 (`PayReferral` 40); a spin still owed cannot be closed (`StillOwed` 20).
 
+## Quests
+
+For MagicBlock Quests (casino-core's `quests`): a spin counts the bets that rode a ball — as the
+spin is paid out, so a bet taken off the felt counts for nothing — and the days of the running
+week, Monday to Sunday UTC, with one. `PlayedEnough` (41) answers whether a wallet has played at
+least so many times, on at least so many days of this week: to the quest verifier key alone, by
+simulation, as success or `NotPlayed` (21).
+
 A `SetLayout` carries a code only with 14 spots or fewer: the vault takes 255 bytes of callback
 arguments, and the code's 32 beside 15 spots is past that. The client leaves it off a wider
 layout; the next one brings it.
@@ -181,6 +189,7 @@ Little-endian u64 discriminators, append-only and never reused; `tests/layout.rs
 | 35, 36 | `set_layout`, `resolve_set_layout` |
 | 37, 38, 40 | `credit_referral`, `link_referral`, `pay_referral` — the house's tasks only |
 | 39 | `claim_referral` — anyone; pays the spin's own player |
+| 41 | `played_enough` — the quest verifier only, simulated |
 
 15, 18, 19, 29 and 30 answer nothing.
 
@@ -246,7 +255,7 @@ cargo run -- upgrade-permissions [player]                                 # anyo
 Devnet unless `--mainnet`; the TEE unless `--public`; the admin key is `--keypair`,
 `$CASINO_ADMIN_KEYPAIR` or the Solana CLI's — every admin command needs the ops key.
 
-A spin account that is not 888 bytes is refused by every instruction until `close-spin` drops it;
+A spin account that is not 904 bytes is refused by every instruction until `close-spin` drops it;
 the player's next bet makes a new one.
 
 ## Keys and hooks

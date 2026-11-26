@@ -29,6 +29,8 @@ pub enum GameError {
     LayoutMoved        = 19,
     /// The spin's player is owed referral earnings: claim them before the spin is closed.
     StillOwed          = 20,
+    /// `PlayedEnough`'s "no": the wallet has not bet as often as asked.
+    NotPlayed          = 21,
 }
 
 impl From<GameError> for ProgramError {

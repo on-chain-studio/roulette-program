@@ -114,11 +114,11 @@ fn a_table_must_be_able_to_take_and_pay_its_own_bets() {
 
 #[test]
 fn a_spin_ends_in_the_floor_s_trailer() {
-    // `[Spin][terms][referral][trailer]`, 888 bytes, the one size a spin account has. The floor
+    // `[Spin][terms][referral][quests][trailer]`, 904 bytes, the one size a spin account has. The floor
     // reads the last 344 bytes of any game's play account, so the trailer is always last.
     use roulette::state::spin::{Spin, NO_NUMBER};
-    assert_eq!((Spin::SIZE, Spin::WITH_TERMS, Spin::REFERRAL_AT, Spin::ACCOUNT_SIZE), (408, 480, 480, 888));
-    assert_eq!(Spin::ACCOUNT_SIZE - Spin::REFERRAL_AT, casino_core::referral::SIZE + casino_core::observe::SIZE);
+    assert_eq!((Spin::SIZE, Spin::WITH_TERMS, Spin::REFERRAL_AT, Spin::QUESTS_AT, Spin::ACCOUNT_SIZE), (408, 480, 480, 544, 904));
+    assert_eq!(Spin::ACCOUNT_SIZE - Spin::QUESTS_AT, casino_core::quests::SIZE + casino_core::observe::SIZE);
     assert_eq!(casino_core::observe::MAGIC, *b"OBSERVE2");
     // Roulette's result, as the floor shows it: the seed, then the pocket.
     let shown = Spin::shown(&[3; 32], 17);
@@ -271,18 +271,18 @@ fn the_floor_reads_the_wheel_and_who_bet_in_a_round_by_offset() {
     assert_eq!(bytes[52..56], 0x0A0B_0C0Du32.to_le_bytes());
     assert_eq!((Phase::Landed as u8, Phase::Betting as u8, Phase::Spinning as u8), (0, 1, 2));
 
-    // The spin, `["spin", wallet]`: its last 344 bytes are the trailer, at 544 of 888. A bet in
+    // The spin, `["spin", wallet]`: its last 344 bytes are the trailer, at 560 of 904. A bet in
     // round N says `round` N (u64 at 24 of the trailer) with a `status` (u8 at 9) other than
     // IDLE: PENDING from its settle, RESULT once the ball lands, SETTLED once paid. A layout taken
     // back whole says IDLE, still at round N; `config_id` (u64 at 32) is the table.
     assert_eq!((offset_of!(Observable, kind), offset_of!(Observable, status)), (8, 9));
     assert_eq!((offset_of!(Observable, round), offset_of!(Observable, config_id), offset_of!(Observable, stake)), (24, 32, 40));
-    assert_eq!(Spin::ACCOUNT_SIZE - observe::SIZE, 544);
+    assert_eq!(Spin::ACCOUNT_SIZE - observe::SIZE, 560);
     assert_eq!((observe::IDLE, observe::PENDING, observe::RESULT, observe::SETTLED, observe::KIND_ROULETTE), (0, 1, 2, 3, 2));
     let trailer = Observable { status: observe::PENDING, round: 9, config_id: 1, ..Observable::new(observe::KIND_ROULETTE) };
     let mut data = vec![0u8; Spin::ACCOUNT_SIZE];
-    data[544..].copy_from_slice(bytemuck::bytes_of(&trailer));
-    assert_eq!((data[544 + 9], &data[544 + 24..544 + 32], &data[544 + 32..544 + 40]), (1, &9u64.to_le_bytes()[..], &1u64.to_le_bytes()[..]));
+    data[560..].copy_from_slice(bytemuck::bytes_of(&trailer));
+    assert_eq!((data[560 + 9], &data[560 + 24..560 + 32], &data[560 + 32..560 + 40]), (1, &9u64.to_le_bytes()[..], &1u64.to_le_bytes()[..]));
 }
 
 mod wire {
@@ -297,7 +297,7 @@ mod wire {
 
     #[test]
     fn the_reserved_and_unused_numbers_reach_nothing() {
-        for unused in [15, 18, 19, 29, 30, 41, 255] {
+        for unused in [15, 18, 19, 29, 30, 42, 255] {
             assert!(Roulette::instruction(&input(unused, &[])).is_err(), "{unused} was answered");
         }
         assert!(Roulette::instruction(&[17, 0, 0, 0]).is_err(), "a short tag was answered");

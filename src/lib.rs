@@ -66,6 +66,7 @@ pub mod instructions {
     pub mod link_referral;
     pub mod claim_referral;
     pub mod pay_referral;
+    pub mod played_enough;
 }
 
 pub mod state;
@@ -798,5 +799,13 @@ impl Roulette {
             executor.info.as_view(), house.info.as_view(), house_ledger.info.as_view(), spin.info.as_view(),
             player_ledger.info.as_view(), vault_program.info.as_view(), analytics.info.as_view(),
         )?)
+    }
+
+    /// MagicBlock Quests' lookup: has this wallet had at least so many bets ride a ball, on at
+    /// least so many days of this week? Simulated on the TEE by the quest verifier key only;
+    /// success means yes, `NotPlayed` no.
+    #[instruction(discriminator = 41)]
+    pub fn played_enough<'a>(&self, verifier: &Signer<'a>, spin: &Account<'a>, args: played_enough::PlayedEnough) -> Result<()> {
+        Ok(args.process(verifier.info.as_view(), spin.info.as_view())?)
     }
 }

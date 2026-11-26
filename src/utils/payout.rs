@@ -2,7 +2,7 @@
 //! settle the player asked for.
 
 use casino_core::chain::*;
-use casino_core::observe;
+use casino_core::{observe, quests};
 
 use crate::instructions::credit_referral::credit_stake;
 use crate::state::analytics::Analytics;
@@ -41,7 +41,9 @@ pub fn landed(account: &AccountInfo) -> Result<Option<Landed>, ProgramError> {
 }
 
 /// A landed spin, paid: booked, collected and free for the next bet, the floor shown the ball and
-/// what it paid, and its referrer, if it has one, credited their cut of the stake.
+/// what it paid, the bet counted for the player's quests — here and not where it was placed,
+/// since a bet may be taken off the felt before its ball — and its referrer, if it has one,
+/// credited their cut of the stake.
 pub fn collect(
     spin_account: &AccountInfo,
     analytics_account: &AccountInfo,
@@ -52,5 +54,6 @@ pub fn collect(
     Analytics::book_payout(analytics_account, landed.table_id, &landed.mint, landed.amount)?;
     Spin::load_mut(spin_account)?.status = SpinStatus::Collected as u64;
     Spin::observe(spin_account, observe::SETTLED, landed.amount)?;
+    quests::count(spin_account, Spin::QUESTS_AT)?;
     credit_stake(spin_account, house, magic)
 }

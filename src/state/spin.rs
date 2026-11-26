@@ -1,6 +1,7 @@
 use bytemuck::{Pod, Zeroable};
 use casino_core::chain::*;
 use casino_core::observe::{self, Observable};
+use casino_core::quests::{self, Quests};
 use casino_core::referral::{self, Referral};
 use roulette_engine::{Wager, MAX_BETS};
 
@@ -50,9 +51,9 @@ impl From<&PlaceBet> for Bet {
 
 /// `["spin", user]` — the player's spin, reused from one bet to the next so its rent is paid once.
 ///
-/// The account is `[Spin][terms][referral][trailer]`: the spin, the terms of the round it rides
-/// (the table's copy, so a re-tuned table cannot rewrite a bet someone already owns), the player's
-/// [`Referral`] section, and last the casino floor's [`Observable`] trailer. Private on the
+/// The account is `[Spin][terms][referral][quests][trailer]`: the spin, the terms of the round it
+/// rides (the table's copy, so a re-tuned table cannot rewrite a bet someone already owns), the
+/// player's [`Referral`] and [`Quests`] sections, and last the casino floor's [`Observable`] trailer. Private on the
 /// rollup: its permission names the player, so nobody else can read a layout or a result.
 #[repr(C)]
 #[derive(Pod, Zeroable, Clone, Copy)]
@@ -98,12 +99,15 @@ impl Spin {
     /// Where the terms end.
     pub const WITH_TERMS: usize = Self::SIZE + size_of::<TableConfig>();
 
-    /// Where the player's [`Referral`] section sits: after the terms, before the floor's trailer,
-    /// which is the account's last bytes.
+    /// Where the player's [`Referral`] section sits: after the terms.
     pub const REFERRAL_AT: usize = Self::WITH_TERMS;
 
+    /// Where the player's [`Quests`] section sits: after the referral section, before the floor's
+    /// trailer, which is the account's last bytes.
+    pub const QUESTS_AT: usize = Self::REFERRAL_AT + referral::SIZE;
+
     /// The size of every spin account.
-    pub const ACCOUNT_SIZE: usize = Self::WITH_TERMS + referral::SIZE + observe::SIZE;
+    pub const ACCOUNT_SIZE: usize = Self::QUESTS_AT + quests::SIZE + observe::SIZE;
 
     pub fn wagers(&self) -> impl Iterator<Item = Wager> + '_ {
         self.bets[..(self.count as usize).min(MAX_BETS)].iter().map(Bet::wager)
@@ -204,6 +208,12 @@ impl Spin {
     pub fn write_referral(account: &AccountInfo, section: &Referral) -> ProgramResult {
         Self::sized(account)?;
         section.write(&mut account.try_borrow_mut_data()?, Self::REFERRAL_AT)
+    }
+
+    /// The player's quests section: nothing played, on a spin just created.
+    pub fn quests(account: &AccountInfo) -> Option<Quests> {
+        Self::sized(account).ok()?;
+        Quests::read(&account.try_borrow().ok()?, Self::QUESTS_AT)
     }
 
     /// The floor's view of this spin.

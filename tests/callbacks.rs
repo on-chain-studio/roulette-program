@@ -329,8 +329,9 @@ impl Player {
             bet: body.placed(),
             ..Observable::new(observe::KIND_ROULETTE)
         };
-        // The referral section, unlinked, between the terms and the trailer.
-        let mut section = vec![0u8; casino_core::referral::SIZE];
+        // The referral section, unlinked, and the quests section, nothing played, between the
+        // terms and the trailer.
+        let mut section = vec![0u8; casino_core::referral::SIZE + casino_core::quests::SIZE];
         casino_core::referral::Referral::unlinked().write(&mut section, 0).unwrap();
         account.data.extend_from_slice(&section);
         account.data.extend_from_slice(bytemuck::bytes_of(&trailer));
@@ -1127,6 +1128,39 @@ fn a_payout_settles_only_for_the_spin_s_own_player_and_only_from_the_vault() {
     unsigned.accounts[1].is_signer = false;
     let result = mollusk().process_instruction(&unsigned, &collect_accounts(&unsigned, player.spin_account(SpinStatus::Rolled, 3), books()));
     assert_eq!(result.raw_result, core(casino_core::CoreError::NotPaid));
+}
+
+#[test]
+#[ignore = "needs cargo build-sbf"]
+fn a_paid_spin_counts_for_the_player_s_quests_and_only_the_verifier_is_answered() {
+    use casino_core::quests::Quests;
+    let player = Player::new();
+    let verifier = Pubkey::new_from_array(roulette::constants::QUEST_VERIFIER.to_bytes());
+    let ask = |signer: Pubkey, times: u64, days: u8, spin: &Account| {
+        let mut data = roulette::RouletteInstruction::PLAYED_ENOUGH.to_le_bytes().to_vec();
+        data.extend_from_slice(player.user.as_ref());
+        data.extend_from_slice(&times.to_le_bytes());
+        data.push(days);
+        let ix = Instruction::new_with_bytes(program(), &data, vec![AccountMeta::new_readonly(signer, true), AccountMeta::new_readonly(player.spin, false)]);
+        mollusk().process_instruction(&ix, &[(signer, wallet()), (player.spin, spin.clone())]).raw_result
+    };
+    let no = custom(roulette::error::GameError::NotPlayed as u32);
+
+    // A bet down, its ball landed, is nothing played until it is paid.
+    let rolled = player.spin_account(SpinStatus::Rolled, 3);
+    assert_eq!(ask(verifier, 1, 0, &rolled), no);
+    let ix = resolve_collect(&player);
+    let paid = mollusk().process_instruction(&ix, &collect_accounts(&ix, rolled, books()));
+    assert_eq!(paid.raw_result, Ok(()));
+    let spin = &paid.resulting_accounts.iter().find(|(k, _)| *k == player.spin).unwrap().1;
+    let quests = Quests::read(&spin.data, Spin::QUESTS_AT).unwrap();
+    assert_eq!((quests.plays, quests.days.count_ones()), (1, 1));
+
+    assert_eq!(ask(verifier, 1, 1, spin), Ok(()));
+    assert_eq!(ask(verifier, 2, 0, spin), no);
+    assert_eq!(ask(verifier, 0, 2, spin), no);
+    assert_eq!(ask(Pubkey::new_unique(), 0, 0, spin), core(casino_core::CoreError::Unauthorized));
+    assert_eq!(ask(verifier, 0, 0, &Account::default()), no, "no spin, nothing played");
 }
 
 // ── the permission fixes ───────────────────────────────────────────────────────────────────

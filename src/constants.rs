@@ -16,6 +16,9 @@ pub const DEV_KEY: Pubkey = Pubkey::from_str_const("devXX1gTXh7fNSsbhrcVHGR2qmPn
 /// Who may read the analytics counters on the TEE: the dev key (its token feeds the hosted
 /// analytics watcher) and the ops key. Reading is all the dev key does here — it signs no admin
 /// instruction, see `ADMINS` below.
+/// The one key `PlayedEnough` answers: MagicBlock Quests' lookup signs its simulations with it.
+pub const QUEST_VERIFIER: Pubkey = Pubkey::from_str_const("4cd9zCgws9FKUmkLudUnyXzszc5zh71i1LFRerWkwcVr");
+
 pub const ANALYTICS_READERS: [Pubkey; 2] = [DEV_KEY, OPS_KEY];
 
 /// The casino floor program. It is top-level over spins, so it must be a member of their permission.
