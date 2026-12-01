@@ -15,7 +15,7 @@
 //!                                    (a bet at a still wheel opens the round and schedules its Tick)
 //! Tick at the deadline ──▶ betting closed (Spinning) ── VRF ──▶ CallbackRound:
 //!                          the ball lands on the table and on every spin in the round (Rolled)
-//! PaySpin, the house's task ──▶ paid, spin Collected                 (a loss moves nothing)
+//! PayRound, the house's crank ─▶ paid, spin Collected                 (a loss moves nothing)
 //! ```
 //!
 //! The whole layout is committed and paid for before the betting closes and the ball is asked
@@ -58,7 +58,7 @@ pub mod instructions {
     pub mod join_table;
     pub mod leave_table;
     pub mod set_layout;
-    pub mod pay_spin;
+    pub mod pay_round;
     pub mod seat_player;
     pub mod unseat_player;
     pub mod refresh_player;
@@ -66,7 +66,6 @@ pub mod instructions {
     pub mod link_referral;
     pub mod claim_referral;
     pub mod pay_referral;
-    pub mod probe;
 }
 
 pub mod state;
@@ -81,7 +80,8 @@ pub mod utils {
 
 // Each discriminator is the little-endian u64 an instruction starts with: append-only and never
 // reused — renumbering would silently repoint a client. 0 is a no-op (a house withdrawal's receipt
-// calls it back); 15, 18, 19, 29 and 30 are answered by nothing. The settle and VRF callbacks are
+// calls it back); 15, 18, 19, 29, 30 and 31 are answered by nothing, and 41 is kept for the quests'
+// lookup. The settle and VRF callbacks are
 // called back by these numbers, so they can no more move than the rest.
 //
 // 1–14 are the same numbers, for the same instructions, as the other games on the shelf: they are
@@ -499,7 +499,7 @@ impl Roulette {
         )?)
     }
 
-    /// The round's own task, signed by the house's crank executor: at the betting deadline it
+    /// The table's clock, a crank of the house's own: at the betting deadline it
     /// closes the betting, asks the VRF for the ball, once, and schedules the result's end; at the
     /// result's end it opens the next round if anyone is seated and stops the wheel if nobody is.
     #[instruction(discriminator = 25)]
@@ -509,21 +509,26 @@ impl Roulette {
         table: &mut Account<'a>,
         bettors: &mut Account<'a>,
         house: &mut Account<'a>,
-        magic_context: &mut Account<'a>,
-        magic_program: &Account<'a>,
         identity: &Account<'a>,
         oracle_queue: &mut Account<'a>,
         slot_hashes: &Account<'a>,
         system_program: &Account<'a>,
         vrf_program: &Account<'a>,
         seated: &Account<'a>,
-        executor: &Account<'a>,
+        instructions: &Account<'a>,
+        crank: &mut Account<'a>,
+        ephemeral_vault: &mut Account<'a>,
+        magic_program: &Account<'a>,
         args: tick::Tick,
     ) -> Result<()> {
         Ok(args.process(
-            table.info.as_view(), bettors.info.as_view(), house.info.as_view(), magic_context.info.as_view(),
-            magic_program.info.as_view(), identity.info.as_view(), oracle_queue.info.as_view(), slot_hashes.info.as_view(),
-            system_program.info.as_view(), vrf_program.info.as_view(), seated.info.as_view(), executor.info.as_view(),
+            table.info.as_view(), bettors.info.as_view(), house.info.as_view(), identity.info.as_view(),
+            oracle_queue.info.as_view(), slot_hashes.info.as_view(), system_program.info.as_view(),
+            vrf_program.info.as_view(), seated.info.as_view(),
+            &casino_core::crank::Fire {
+                instructions: instructions.info.as_view(), crank: crank.info.as_view(), vault: ephemeral_vault.info.as_view(),
+                magic_program: magic_program.info.as_view(),
+            },
         )?)
     }
 
@@ -558,6 +563,7 @@ impl Roulette {
         magic_program: &Account<'a>,
         permission_program: &Account<'a>,
         magic_context: &mut Account<'a>,
+        rest: &Remaining<'a>,
         args: join_table::JoinTable,
     ) -> Result<()> {
         Ok(args.process(
@@ -568,6 +574,7 @@ impl Roulette {
                 seated_account: seated.info.as_view(), seated_permission: seated_permission.info.as_view(),
                 ephemeral_vault: ephemeral_vault.info.as_view(), magic_program: magic_program.info.as_view(),
                 permission_program: permission_program.info.as_view(), magic_context: magic_context.info.as_view(),
+                rest: &views(rest),
             },
         )?)
     }
@@ -581,28 +588,6 @@ impl Roulette {
         args: leave_table::LeaveTable,
     ) -> Result<()> {
         Ok(args.process(player.info.as_view(), seated.info.as_view())?)
-    }
-
-    /// The house paying a landed spin by itself, fired by the task the ball's callback schedules.
-    #[instruction(discriminator = 31)]
-    #[allow(clippy::too_many_arguments)]
-    pub fn pay_spin<'a>(
-        &self,
-        house: &mut Account<'a>,
-        house_ledger: &mut Account<'a>,
-        spin: &mut Account<'a>,
-        player_ledger: &mut Account<'a>,
-        vault_program: &Account<'a>,
-        analytics: &mut Account<'a>,
-        executor: &Account<'a>,
-        magic_context: &mut Account<'a>,
-        magic_program: &Account<'a>,
-    ) -> Result<()> {
-        Ok(pay_spin::PaySpin.process(
-            house.info.as_view(), house_ledger.info.as_view(), spin.info.as_view(), player_ledger.info.as_view(),
-            vault_program.info.as_view(), analytics.info.as_view(), executor.info.as_view(), magic_context.info.as_view(),
-            magic_program.info.as_view(),
-        )?)
     }
 
     /// The casino floor seats a player's wallet at a table, signing with its house: `join_table`
@@ -622,6 +607,7 @@ impl Roulette {
         magic_program: &Account<'a>,
         permission_program: &Account<'a>,
         magic_context: &mut Account<'a>,
+        rest: &Remaining<'a>,
         args: seat_player::SeatPlayer,
     ) -> Result<()> {
         Ok(args.process(
@@ -632,6 +618,7 @@ impl Roulette {
                 seated_account: seated.info.as_view(), seated_permission: seated_permission.info.as_view(),
                 ephemeral_vault: ephemeral_vault.info.as_view(), magic_program: magic_program.info.as_view(),
                 permission_program: permission_program.info.as_view(), magic_context: magic_context.info.as_view(),
+                rest: &views(rest),
             },
         )?)
     }
@@ -801,52 +788,22 @@ impl Roulette {
         )?)
     }
 
-    /// 90–92 are a probe of Hydra cranks the program makes itself: temporary, and answered by
-    /// nothing once the round's task is on them.
-    #[instruction(discriminator = 90)]
-    #[allow(clippy::too_many_arguments)]
-    pub fn probe_schedule<'a>(
+    /// The house paying a round's landed spins by itself, one each fire of the crank the ball's
+    /// callback makes. `rest` is a spin and its player's ledger for each, then the fire's own
+    /// accounts. It stands where `PaySpin` (31) did, which paid one spin from a task of its own.
+    #[instruction(discriminator = 42)]
+    pub fn pay_round<'a>(
         &self,
-        admin: &Signer<'a>,
         house: &mut Account<'a>,
-        probe: &mut Account<'a>,
-        crank: &mut Account<'a>,
-        ephemeral_vault: &mut Account<'a>,
-        magic_program: &Account<'a>,
-        args: probe::ProbeSchedule,
-    ) -> Result<()> {
-        Ok(args.process(
-            admin.info.as_view(), house.info.as_view(), probe.info.as_view(), crank.info.as_view(),
-            ephemeral_vault.info.as_view(), magic_program.info.as_view(),
-        )?)
-    }
-
-    #[instruction(discriminator = 91)]
-    pub fn probe_fire<'a>(
-        &self,
-        probe: &mut Account<'a>,
-        instructions: &Account<'a>,
+        house_ledger: &mut Account<'a>,
+        vault_program: &Account<'a>,
+        analytics: &mut Account<'a>,
         rest: &Remaining<'a>,
-        args: probe::ProbeFire,
-    ) -> Result<()> {
-        Ok(args.process(probe.info.as_view(), instructions.info.as_view(), &views(rest))?)
-    }
-
-    #[instruction(discriminator = 92)]
-    #[allow(clippy::too_many_arguments)]
-    pub fn probe_close<'a>(
-        &self,
-        admin: &Signer<'a>,
-        house: &mut Account<'a>,
-        probe: &mut Account<'a>,
-        crank: &mut Account<'a>,
-        ephemeral_vault: &mut Account<'a>,
-        magic_program: &Account<'a>,
-        args: probe::ProbeClose,
+        args: pay_round::PayRound,
     ) -> Result<()> {
         Ok(args.process(
-            admin.info.as_view(), house.info.as_view(), probe.info.as_view(), crank.info.as_view(),
-            ephemeral_vault.info.as_view(), magic_program.info.as_view(),
+            house.info.as_view(), house_ledger.info.as_view(), vault_program.info.as_view(), analytics.info.as_view(),
+            &views(rest),
         )?)
     }
 }

@@ -5,11 +5,11 @@
 
 use casino_core::chain::*;
 use casino_core::ids::{VAULT_PROGRAM, VRF_PROGRAM};
-use casino_core::magicblock::{create_ephemeral_account, resize_ephemeral_account, MAGIC_CONTEXT_ID, MAGIC_PROGRAM_ID, MEMBER_READ};
-use casino_core::{observe, pda, permission, task, vault, vrf, CoreError};
+use casino_core::magicblock::{create_ephemeral_account, resize_ephemeral_account, EPHEMERAL_VAULT_ID, MEMBER_READ};
+use casino_core::{crank, observe, pda, permission, vrf, CoreError};
 
 use crate::constants::{
-    list_members, ANALYTICS, EXECUTOR, HOUSE, HOUSE_LEDGER, HOUSE_SEEDS, IDENTITY, ORACLE_QUEUE, SLOT_HASHES, SYSTEM_PROGRAM,
+    list_members, ANALYTICS, HOUSE, HOUSE_LEDGER, HOUSE_SEEDS, IDENTITY, ORACLE_QUEUE, SLOT_HASHES, SYSTEM_PROGRAM,
 };
 use crate::state::config::{Config, TableConfig};
 use crate::state::table::{Bettors, Phase, RoundTerms, Seated, Table};
@@ -17,24 +17,17 @@ use crate::RouletteInstruction as ix;
 
 // ── the round's task ───────────────────────────────────────────────────────────────────────────
 
-/// A task's interval and fires for one fire landing `secs` from now. The scheduler fires a new
-/// task once at once, ignoring its interval, then every interval: so a deadline still ahead is two
-/// fires `secs` apart — the first, at once, only arms; the second lands on the deadline. One
-/// already due is a single fire, at once. Never a repeating clock: nothing fires but at a deadline.
-pub fn at(secs: i64) -> (u64, u64) {
-    if secs <= 0 { (1, 1) } else { (secs as u64 * 1_000, 2) }
+/// The seed of a table's clock: one crank per table, the house's own, holding the round's next
+/// `Tick`. One per table rather than per round, so the crank a fire is handed is always its own:
+/// the rollup refuses a transaction that names, writable, an account that is not there.
+pub fn tick_seed(table: &Pubkey) -> [u8; 32] {
+    crank::seed(&[crate::ID.as_ref(), b"tick", table.as_ref()])
 }
 
-/// Whether a task scheduled to land `secs` from now has an at-once fire still to come (1) or not
-/// (0), as a timer's `arming` notes it.
-pub fn arms(secs: i64) -> u32 {
-    (secs > 0) as u32
-}
-
-/// The task a round runs under: one per table and round. It lands on the betting's close, then —
-/// scheduled again under the same id from that fire — on the result's end.
-pub fn tick_id(table: &Pubkey, round: u64) -> u64 {
-    task::id(&[crate::ID.as_ref(), b"tick", table.as_ref(), &round.to_le_bytes()])
+/// Where a table's clock lives. It is there while the wheel turns, and made by whoever starts a
+/// still wheel.
+pub fn tick_crank(table: &Pubkey) -> Pubkey {
+    crank::address(&HOUSE, &tick_seed(table))
 }
 
 /// `["seated", id]`.
@@ -42,45 +35,56 @@ pub fn seated_key(table_id: u64) -> Pubkey {
     Pubkey::find_program_address(&[b"seated", &Table::seeds(table_id)], &crate::ID).0
 }
 
-/// The `Tick` the round's task fires, naming the deadline it lands on. Every key is fixed: the
+/// What setting a table's clock takes: the house, which sponsors the crank, the crank and the
+/// rollup's vault and Magic program.
+pub struct Clock<'a> {
+    pub house:           &'a AccountInfo,
+    pub crank:           &'a AccountInfo,
+    pub ephemeral_vault: &'a AccountInfo,
+    pub magic_program:   &'a AccountInfo,
+}
+
+impl<'a> Clock<'a> {
+    /// The clock of `table`, its crank found among `rest` by its address.
+    pub fn among(
+        house: &'a AccountInfo, ephemeral_vault: &'a AccountInfo, magic_program: &'a AccountInfo, table: &Pubkey, rest: &'a [AccountInfo],
+    ) -> Option<Self> {
+        let key = tick_crank(table);
+        let crank = rest.iter().find(|account| *account.address() == key)?;
+        Some(Self { house, crank, ephemeral_vault, magic_program })
+    }
+}
+
+/// The `Tick` the table's clock fires, naming the deadline it lands on. Every key is fixed: the
 /// table's own, and the program's and the rollup's constants.
-/// Accounts: [table (w), bettors (w), house (w), magic_context (w), magic_program, identity,
-///            oracle_queue (w), slot_hashes, system_program, vrf_program, seated, executor (s)]
+/// Accounts: [table (w), bettors (w), house (w), identity, oracle_queue (w), slot_hashes,
+///            system_program, vrf_program, seated, then the fire's own (`crank::tail`)]
 pub fn tick_instruction(table: &Pubkey, bettors: &Pubkey, seated: &Pubkey, round: u64, deadline: i64) -> Instruction {
     let mut data = ix::TICK.to_le_bytes().to_vec();
     data.extend_from_slice(&round.to_le_bytes());
     data.extend_from_slice(&deadline.to_le_bytes());
-    Instruction {
-        program_id: crate::ID,
-        accounts: vec![
-            AccountMeta::new(*table, false),
-            AccountMeta::new(*bettors, false),
-            AccountMeta::new(HOUSE, false),
-            AccountMeta::new(MAGIC_CONTEXT_ID, false),
-            AccountMeta::new_readonly(MAGIC_PROGRAM_ID, false),
-            AccountMeta::new_readonly(IDENTITY, false),
-            AccountMeta::new(ORACLE_QUEUE, false),
-            AccountMeta::new_readonly(SLOT_HASHES, false),
-            AccountMeta::new_readonly(SYSTEM_PROGRAM, false),
-            AccountMeta::new_readonly(VRF_PROGRAM, false),
-            // Read only: a table nobody has sat at has no list yet, and the rollup refuses a
-            // transaction that would write an account that does not exist.
-            AccountMeta::new_readonly(*seated, false),
-            AccountMeta::new_readonly(EXECUTOR, true),
-        ],
-        data,
-    }
+    let mut accounts = vec![
+        AccountMeta::new(*table, false),
+        AccountMeta::new(*bettors, false),
+        AccountMeta::new(HOUSE, false),
+        AccountMeta::new_readonly(IDENTITY, false),
+        AccountMeta::new(ORACLE_QUEUE, false),
+        AccountMeta::new_readonly(SLOT_HASHES, false),
+        AccountMeta::new_readonly(SYSTEM_PROGRAM, false),
+        AccountMeta::new_readonly(VRF_PROGRAM, false),
+        // Read only: a table nobody has sat at has no list yet, and the rollup refuses a
+        // transaction that would write an account that does not exist.
+        AccountMeta::new_readonly(*seated, false),
+    ];
+    accounts.extend(crank::tail(&HOUSE, &tick_seed(table)));
+    Instruction { program_id: crate::ID, accounts, data }
 }
 
-/// Schedules `round`'s `Tick` to land on `deadline` (see [`at`]), under its one id, replacing
-/// whatever it was to land on before, and notes on the list whether its at-once fire is still to
-/// come.
+/// Sets the table's clock to fire `round`'s `Tick` at `deadline`, in place of whatever it was to
+/// fire before.
 #[allow(clippy::too_many_arguments)]
 pub fn schedule_tick(
-    b: &mut Bettors,
-    house: &AccountInfo,
-    magic_context: &AccountInfo,
-    magic_program: &AccountInfo,
+    clock: &Clock,
     table: &Pubkey,
     bettors: &Pubkey,
     seated: &Pubkey,
@@ -88,30 +92,29 @@ pub fn schedule_tick(
     deadline: i64,
     now: i64,
 ) -> ProgramResult {
-    b.arming = arms(deadline - now);
-    let (interval, fires) = at(deadline - now);
-    task::schedule(
-        house, HOUSE_SEEDS, magic_context, magic_program,
-        &tick_instruction(table, bettors, seated, round, deadline), tick_id(table, round), interval, fires,
+    if *clock.crank.address() != tick_crank(table) {
+        return Err(CoreError::InvalidPDA.into());
+    }
+    crank::schedule(
+        clock.house, HOUSE_SEEDS, clock.crank, clock.ephemeral_vault, clock.magic_program,
+        &tick_instruction(table, bettors, seated, round, deadline), tick_seed(table), crank::after(deadline - now)?,
     )
 }
 
-/// Opens the table's next round, `BETTING_SECS` long from `now`, and schedules the task that runs
+/// Opens the table's next round, `BETTING_SECS` long from `now`, and sets the clock that runs
 /// it. Returns the round.
 #[allow(clippy::too_many_arguments)]
 pub fn open(
     t: &mut Table,
     b: &mut Bettors,
-    house: &AccountInfo,
-    magic_context: &AccountInfo,
-    magic_program: &AccountInfo,
+    clock: &Clock,
     table: &Pubkey,
     bettors: &Pubkey,
     seated: &Pubkey,
     now: i64,
 ) -> Result<u64, ProgramError> {
     let round = t.open(b, now)?;
-    schedule_tick(b, house, magic_context, magic_program, table, bettors, seated, round, t.deadline, now)?;
+    schedule_tick(clock, table, bettors, seated, round, t.deadline, now)?;
     Ok(round)
 }
 
@@ -235,63 +238,79 @@ pub fn caller_seed(table: &Pubkey, round: u64) -> [u8; 32] {
 }
 
 /// The accounts the round's VRF callback is called with, after the identity that signs it: the
-/// table, then the house, the Magic context and the Magic program (so the callback can schedule
-/// each spin's payout and the floor's publish of each watched spin), then every spin in the round,
-/// then the bettors' list, whose `arming` a late answer notes when it moves the round's task.
-pub fn callback_metas(table: &Pubkey, spins: &[[u8; 32]], bettors: &Pubkey) -> Vec<vrf::SerializableAccountMeta> {
-    let writable = |pubkey| vrf::SerializableAccountMeta { pubkey, is_signer: false, is_writable: true };
-    let mut metas = Vec::with_capacity(5 + spins.len());
-    metas.push(writable(*table));
+/// table, then the house, the Magic context and the Magic program (for the floor's publish of
+/// each watched spin), then the table's clock, the rollup's vault and Hydra (a late answer moves
+/// the clock), the bettors' list, every spin in the round and, when there is one, the crank that
+/// will pay them.
+pub fn callback_metas(table: &Pubkey, round: u64, spins: &[[u8; 32]], bettors: &Pubkey) -> Vec<vrf::SerializableAccountMeta> {
+    let meta = |pubkey, is_writable| vrf::SerializableAccountMeta { pubkey, is_signer: false, is_writable };
+    let mut metas = Vec::with_capacity(9 + spins.len());
+    metas.push(meta(*table, true));
     metas.extend(observe::callback_metas(&HOUSE));
-    metas.extend(spins.iter().map(|k| writable(Pubkey::new_from_array(*k))));
-    metas.push(writable(*bettors));
+    metas.push(meta(tick_crank(table), true));
+    metas.push(meta(EPHEMERAL_VAULT_ID, true));
+    metas.push(meta(crank::HYDRA, false));
+    metas.push(meta(*bettors, true));
+    metas.extend(spins.iter().map(|k| meta(Pubkey::new_from_array(*k), true)));
+    if !spins.is_empty() {
+        metas.push(meta(pay_crank(table, round), true));
+    }
     metas
 }
 
 // ── the round's payouts ────────────────────────────────────────────────────────────────────────
 
-/// The task that pays `spin` once its ball has rolled: one per spin and round.
-pub fn pay_id(spin: &Pubkey, round: u64) -> u64 {
-    task::id(&[crate::ID.as_ref(), b"pay", spin.as_ref(), &round.to_le_bytes()])
+/// The seed of the crank that pays a round's spins: one per table and round.
+pub fn pay_seed(table: &Pubkey, round: u64) -> [u8; 32] {
+    crank::seed(&[crate::ID.as_ref(), b"pay", table.as_ref(), &round.to_le_bytes()])
 }
 
-/// The `PaySpin` a landed spin's task fires, paying `player_ledger`.
-/// Accounts: [house (w), house_ledger (w), spin (w), player_ledger (w), vault_program,
-///            analytics (w), executor (s), magic_context (w), magic_program]
-pub fn pay_instruction(spin: &Pubkey, player_ledger: &Pubkey) -> Instruction {
-    Instruction {
-        program_id: crate::ID,
-        accounts: vec![
-            AccountMeta::new(HOUSE, false),
-            AccountMeta::new(HOUSE_LEDGER, false),
-            AccountMeta::new(*spin, false),
-            AccountMeta::new(*player_ledger, false),
-            AccountMeta::new_readonly(VAULT_PROGRAM, false),
-            AccountMeta::new(ANALYTICS, false),
-            AccountMeta::new_readonly(EXECUTOR, true),
-            // For the referrer's credit the payout schedules on a referred spin.
-            AccountMeta::new(MAGIC_CONTEXT_ID, false),
-            AccountMeta::new_readonly(MAGIC_PROGRAM_ID, false),
-        ],
-        data: ix::PAY_SPIN.to_le_bytes().to_vec(),
+pub fn pay_crank(table: &Pubkey, round: u64) -> Pubkey {
+    crank::address(&HOUSE, &pay_seed(table, round))
+}
+
+/// The `PayRound` a round's crank fires, once for each of `spins`: each fire pays the next spin
+/// still waiting, into its player's ledger.
+/// Accounts: [house (w), house_ledger (w), vault_program, analytics (w), then a spin (w) and its
+///            player's ledger (w) for each, then the fire's own (`crank::tail`)]
+pub fn pay_instruction(table: &Pubkey, round: u64, spins: &[(Pubkey, Pubkey)]) -> Instruction {
+    let mut data = ix::PAY_ROUND.to_le_bytes().to_vec();
+    data.extend_from_slice(table.as_ref());
+    data.extend_from_slice(&round.to_le_bytes());
+    let mut accounts = vec![
+        AccountMeta::new(HOUSE, false),
+        AccountMeta::new(HOUSE_LEDGER, false),
+        AccountMeta::new_readonly(VAULT_PROGRAM, false),
+        AccountMeta::new(ANALYTICS, false),
+    ];
+    for (spin, ledger) in spins {
+        accounts.push(AccountMeta::new(*spin, false));
+        accounts.push(AccountMeta::new(*ledger, false));
     }
+    accounts.extend(crank::tail(&HOUSE, &pay_seed(table, round)));
+    Instruction { program_id: crate::ID, accounts, data }
 }
 
-/// Schedules the task that pays `user`'s landed spin: one paying fire, `secs` from now, when the
-/// ball has rolled its time (see [`at`]). What it cannot pay stays uncollected, for the player's
-/// own collect; it never fires again.
+/// Makes the crank that pays `spins`, a fire for each a slot apart, the first `secs` from now,
+/// when the ball has rolled its time. A round none of whose spins landed still gets its crank,
+/// which closes itself: the callback was handed the account, and the rollup refuses a transaction
+/// that names one it does not make.
+#[allow(clippy::too_many_arguments)]
 pub fn schedule_pay(
     house: &AccountInfo,
-    magic_context: &AccountInfo,
+    crank_account: &AccountInfo,
+    ephemeral_vault: &AccountInfo,
     magic_program: &AccountInfo,
-    spin: &Pubkey,
-    user: &Pubkey,
+    table: &Pubkey,
     round: u64,
+    spins: &[(Pubkey, Pubkey)],
     secs: i64,
 ) -> ProgramResult {
-    let (interval, fires) = at(secs);
-    task::schedule(
-        house, HOUSE_SEEDS, magic_context, magic_program,
-        &pay_instruction(spin, &vault::ledger(user)), pay_id(spin, round), interval, fires,
+    if *crank_account.address() != pay_crank(table, round) {
+        return Err(CoreError::InvalidPDA.into());
+    }
+    crank::create(
+        house, HOUSE_SEEDS, crank_account, ephemeral_vault, magic_program,
+        &pay_instruction(table, round, spins), pay_seed(table, round), crank::after(secs)?, 1, spins.len().max(1) as u64,
     )
 }

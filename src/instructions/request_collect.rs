@@ -7,7 +7,7 @@ use crate::utils::payout;
 use crate::utils::receipt::{self, Request};
 
 /// Prices the landed spin and asks the vault to pay it: what a player's client sends for a spin
-/// the house's own payout (`PaySpin`) has not collected. With the ball down there is nothing left
+/// the house's own payout (`PayRound`) has not collected. With the ball down there is nothing left
 /// to decide, so anyone may ask — the payout goes to the spin's player.
 ///
 /// Only a successful settle marks the spin collected. Marking it here would let an abandoned

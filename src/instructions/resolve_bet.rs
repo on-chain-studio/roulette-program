@@ -318,9 +318,10 @@ fn join(who: &Placer, f: &Felt) -> Result<(u64, TableConfig), ProgramError> {
     match t.phase() {
         // A still wheel — nobody seated, or its task ran out — starts with this bet.
         Phase::Landed if t.stopped(now) => {
+            let clock = round::Clock::among(f.house, f.ephemeral_vault, f.magic_program, f.table_account.address(), f.rest)
+                .ok_or(ProgramError::NotEnoughAccountKeys)?;
             round::open(
-                t, b, f.house, f.magic_context, f.magic_program, f.table_account.address(), f.bettors_account.address(),
-                &round::seated_key(who.table_id), now,
+                t, b, &clock, f.table_account.address(), f.bettors_account.address(), &round::seated_key(who.table_id), now,
             )?;
         }
         Phase::Betting if now < t.deadline => {}

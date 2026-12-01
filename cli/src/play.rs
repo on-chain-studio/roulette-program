@@ -86,7 +86,7 @@ impl Round<'_, '_> {
         let resolve = built(generated::Roulette::resolve_bet_instruction(
             self.player.receipt(), vault::authority(), config(), house(), spin_of(&user), EPHEMERAL_VAULT, MAGIC_PROGRAM,
             analytics(), permission::address(&spin_of(&user)), PERMISSION_PROGRAM, table_of(table), bettors_of(table),
-            permission::address(&bettors_of(table)), MAGIC_CONTEXT, [],
+            permission::address(&bettors_of(table)), MAGIC_CONTEXT, clock(table),
             ResolveBet { human: user, table_id: table, consenter: session, bets, referrer: self.referrer() },
         ))?;
         self.player.play(&self.at, &[request, self.player.settle::<Roulette>(resolve)]).await?;
@@ -100,7 +100,7 @@ impl Round<'_, '_> {
         let join = built(generated::Roulette::join_table_instruction(
             session, config(), house(), table_of(table), bettors_of(table), permission::address(&bettors_of(table)),
             crate::seated_of(table), permission::address(&crate::seated_of(table)), EPHEMERAL_VAULT, MAGIC_PROGRAM,
-            PERMISSION_PROGRAM, MAGIC_CONTEXT, JoinTable { table_id: table },
+            PERMISSION_PROGRAM, MAGIC_CONTEXT, clock(table), JoinTable { table_id: table },
         ))?;
         let request = built(generated::Roulette::set_layout_instruction(
             session, user, config(), house(), self.player.receipt(), EPHEMERAL_VAULT, MAGIC_PROGRAM, VAULT_PROGRAM,
@@ -188,6 +188,14 @@ impl Round<'_, '_> {
         self.paid().await?;
         Ok(true)
     }
+}
+
+/// The table's clock and Hydra: what a bet or a sit-down that starts a still wheel sets it with.
+fn clock(table: u64) -> [solarium_client::wire::AccountMeta; 2] {
+    [
+        solarium_client::wire::AccountMeta::new(roulette::utils::round::tick_crank(&table_of(table)), false),
+        solarium_client::wire::AccountMeta::new_readonly(casino_core::crank::HYDRA, false),
+    ]
 }
 
 pub async fn play(chain: &Chain, wallet: &Keypair, table: u64, close: bool, by_layout: bool, referrer: Option<Pubkey>) -> Result<()> {

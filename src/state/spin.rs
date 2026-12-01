@@ -72,8 +72,7 @@ pub struct Spin {
     pub number:        u8,
     /// Bets in the layout. Only this many of `bets` are meaningful.
     pub count:         u8,
-    /// 1 while the at-once fire of the spin's payout task is still to come; 0 once it has (see
-    /// `PaySpin`).
+    /// Not used: 0. It noted the at-once fire of the payout task a spin had before `PayRound`.
     pub arming:        u8,
     pub _pad:          [u8; 1],
     /// The table's round this layout joined, whose ball it is paid on. A round lasts thirty

@@ -103,8 +103,8 @@ pub struct Bettors {
     /// The round these spins joined.
     pub round:         u64,
     pub count:         u32,
-    /// 1 while the scheduler's at-once arming fire of the round's task is still to come; 0 once it
-    /// has. The task's next fire is then its landing, which acts for its deadline.
+    /// Not used. It noted the at-once fire of the round's task before the table's clock was a
+    /// crank of the house's own, which has none.
     pub arming:        u32,
     pub spins:         [[u8; 32]; MAX_BETTORS],
 }

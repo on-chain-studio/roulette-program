@@ -1,21 +1,21 @@
 use borsh::{BorshDeserialize, BorshSerialize};
 use casino_core::chain::*;
-use casino_core::{pda, vrf};
+use casino_core::{crank, pda, vrf};
 
 use crate::constants::{HOUSE, HOUSE_SEEDS, IDENTITY, IDENTITY_BUMP, RESULT_SECS, SPIN_SECS};
 use crate::state::table::{Bettors, Phase, Seated, Table};
-use crate::utils::accounts::{require, require_executor, require_magic_context};
-use crate::utils::round;
+use crate::utils::accounts::require;
+use crate::utils::round::{self, Clock};
 
-/// The table's round running itself, fired at its deadlines and nowhere between: the round's one
-/// task (`round::tick_id`) lands on the betting's close, and is scheduled again from that fire,
-/// under the same id, to land on the result's end (`round::at`).
+/// The table's round running itself, fired at its deadlines and nowhere between: the table's
+/// clock (`round::tick_crank`, a Hydra crank the house makes) lands on the betting's close, and is
+/// set again from that fire to land on the result's end.
 ///
-/// Only that task fires it, signed by the house's crank executor. A fire is the deadline it was
-/// armed for (its data names it), whatever the rollup's clock reads; the scheduler's at-once
-/// arming fire is only noted (`Bettors::arming`), and a fire for a round or a deadline the table
-/// has moved past does nothing. A wheel whose task ran out stands still until the next player
-/// sits or bets (`Table::stopped`).
+/// Only that crank's fire runs it (`crank::Fire::require`): the crank's address is the house's
+/// own, so nobody else can have made it, and Hydra fires it no earlier than its slot. A fire is
+/// the deadline it was set for (its data names it), whatever the rollup's clock reads; a fire for
+/// a round or a deadline the table has moved past does nothing. A wheel whose clock ran out stands
+/// still until the next player sits or bets (`Table::stopped`).
 ///
 /// At the betting deadline the round closes — no bet joins it from then on — and the house asks
 /// the VRF for the ball, once, the callback named with the table and every spin in the round; a
@@ -25,8 +25,9 @@ use crate::utils::round;
 /// `RESULT_SECS`; an answer landing late moves that end, and its callback moves the task with it.
 /// At the result's end the wheel rolls on — the next round opens, with its own task — if anyone is
 /// still seated, and stops if nobody is.
-/// Accounts: [table (w), bettors (w), house (w), magic_context (w), magic_program, identity,
-///            oracle_queue (w), slot_hashes, system_program, vrf_program, seated, executor (s)]
+/// Accounts: [table (w), bettors (w), house (w), identity, oracle_queue (w), slot_hashes,
+///            system_program, vrf_program, seated, instructions, crank (w), ephemeral_vault (w),
+///            magic_program, hydra]
 #[derive(BorshDeserialize, BorshSerialize)]
 pub struct Tick {
     pub round:    u64,
@@ -42,22 +43,20 @@ impl Tick {
         table_account: &AccountInfo,
         bettors_account: &AccountInfo,
         house: &AccountInfo,
-        magic_context: &AccountInfo,
-        magic_program: &AccountInfo,
         identity: &AccountInfo,
         oracle_queue: &AccountInfo,
         slot_hashes: &AccountInfo,
         system_program: &AccountInfo,
         vrf_program: &AccountInfo,
         seated_account: &AccountInfo,
-        executor: &AccountInfo,
+        fire: &crank::Fire,
     ) -> ProgramResult {
         let program_id = &crate::ID;
         require(house, &HOUSE)?;
         require(identity, &IDENTITY)?;
-        require_executor(executor)?;
-        require_magic_context(magic_context)?;
+        fire.require(&HOUSE, &round::tick_seed(table_account.address()))?;
         round::require_vrf(oracle_queue, slot_hashes, system_program, vrf_program)?;
+        let clock = Clock { house, crank: fire.crank, ephemeral_vault: fire.vault, magic_program: fire.magic_program };
 
         let t = Table::load_mut(table_account)?;
         let id = Table::seeds(t.id);
@@ -68,10 +67,6 @@ impl Tick {
             return Ok(());
         }
         let b = Bettors::load_mut(bettors_account)?;
-        if b.arming != 0 {
-            b.arming = 0;
-            return Ok(());
-        }
         if self.deadline == 0 || self.deadline != t.deadline {
             return Ok(());
         }
@@ -86,12 +81,9 @@ impl Tick {
                 let anyone = seated_account.data_len() > 0 && Seated::read(seated_account)?.anyone(now);
                 if !anyone {
                     t.deadline = 0;
-                    return Ok(());
+                    return fire.close(house, HOUSE_SEEDS);
                 }
-                round::open(
-                    t, b, house, magic_context, magic_program, table_account.address(), bettors_account.address(),
-                    seated_account.address(), now,
-                )?;
+                round::open(t, b, &clock, table_account.address(), bettors_account.address(), seated_account.address(), now)?;
                 Ok(())
             }
             // The betting closes, and the ball is asked for, for every spin in the round — none,
@@ -103,7 +95,7 @@ impl Tick {
                     program_id, house, identity, IDENTITY_BUMP, oracle_queue, system_program, slot_hashes, vrf_program,
                     round::caller_seed(table_account.address(), t.round),
                     crate::RouletteInstruction::CALLBACK_ROUND.to_le_bytes(),
-                    round::callback_metas(table_account.address(), spins, bettors_account.address()),
+                    round::callback_metas(table_account.address(), t.round, spins, bettors_account.address()),
                     // The round rides the callback, so an answer for an earlier round can never land.
                     t.round.to_le_bytes().to_vec(),
                     HOUSE_SEEDS,
@@ -111,11 +103,13 @@ impl Tick {
                 )?;
                 let round = t.round;
                 round::schedule_tick(
-                    b, house, magic_context, magic_program, table_account.address(), bettors_account.address(),
-                    seated_account.address(), round, now + SPIN_SECS + RESULT_SECS, now,
+                    &clock, table_account.address(), bettors_account.address(), seated_account.address(), round,
+                    now + SPIN_SECS + RESULT_SECS, now,
                 )
             }
-            // No deadline while the ball is in the air: the oracle's answer sets the next.
+            // No deadline while the ball is in the air: the oracle's answer sets the next. The
+            // crank is left where it is, fired out, for that answer to replace: the answer's
+            // callback names it, and the rollup refuses a transaction naming one that is gone.
             Phase::Spinning => Ok(()),
         }
     }

@@ -6,7 +6,7 @@ use crate::constants::{CONFIG, HOUSE};
 use crate::state::table::{Bettors, Seated, Table};
 use crate::state::Config;
 use crate::utils::accounts::{require, require_magic_context};
-use crate::utils::round;
+use crate::utils::round::{self, Clock};
 
 /// A player sits down at a table, or says they are still there. The wheel rolls while anyone is
 /// seated: the first player to sit at a still wheel starts it, with a round open at once, and it
@@ -37,7 +37,8 @@ impl JoinTable {
 /// `SeatPlayer`'s after its house.
 /// Accounts: [config, house (w), table (w), bettors (w), bettors_permission (w), seated (w),
 ///            seated_permission (w), ephemeral_vault (w), magic_program, permission_program,
-///            magic_context (w)]
+///            magic_context (w), then the table's clock (w) and hydra, which starting a still
+///            wheel takes]
 pub struct Wheel<'x> {
     pub config_account:     &'x AccountInfo,
     pub house:              &'x AccountInfo,
@@ -50,6 +51,7 @@ pub struct Wheel<'x> {
     pub magic_program:      &'x AccountInfo,
     pub permission_program: &'x AccountInfo,
     pub magic_context:      &'x AccountInfo,
+    pub rest:               &'x [AccountInfo],
 }
 
 impl Wheel<'_> {
@@ -72,8 +74,10 @@ impl Wheel<'_> {
         Seated::load_mut(self.seated_account)?.sit(player, now)?;
         let t = Table::load_mut(self.table_account)?;
         if t.stopped(now) {
+            let clock = Clock::among(self.house, self.ephemeral_vault, self.magic_program, self.table_account.address(), self.rest)
+                .ok_or(ProgramError::NotEnoughAccountKeys)?;
             round::open(
-                t, Bettors::load_mut(self.bettors_account)?, self.house, self.magic_context, self.magic_program,
+                t, Bettors::load_mut(self.bettors_account)?, &clock,
                 self.table_account.address(), self.bettors_account.address(), self.seated_account.address(), now,
             )?;
         }
