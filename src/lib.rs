@@ -59,6 +59,7 @@ pub mod instructions {
     pub mod leave_table;
     pub mod set_layout;
     pub mod pay_round;
+    pub mod probe;
     pub mod seat_player;
     pub mod unseat_player;
     pub mod refresh_player;
@@ -805,5 +806,11 @@ impl Roulette {
             house.info.as_view(), house_ledger.info.as_view(), vault_program.info.as_view(), analytics.info.as_view(),
             &views(rest),
         )?)
+    }
+
+    /// 90: temporary, for what a program sees inside the rollup and for a crank that cannot fire.
+    #[instruction(discriminator = 90)]
+    pub fn probe<'a>(&self, rest: &Remaining<'a>, args: probe::Probe) -> Result<()> {
+        Ok(args.process(&views(rest))?)
     }
 }
