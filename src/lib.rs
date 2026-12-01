@@ -59,7 +59,6 @@ pub mod instructions {
     pub mod leave_table;
     pub mod set_layout;
     pub mod pay_round;
-    pub mod probe;
     pub mod seat_player;
     pub mod unseat_player;
     pub mod refresh_player;
@@ -713,104 +712,88 @@ impl Roulette {
         })?)
     }
 
-    /// The house's task crediting a referrer their cut of a paid-out spin's stake, linking the
-    /// player first when it carries their spin.
+    /// A step of a player's referral crank: credits a referrer their cut of a stake, linking the
+    /// player first when it says so. It looks at the referrer's spin before it writes it.
     #[instruction(discriminator = 37)]
     #[allow(clippy::too_many_arguments)]
     pub fn credit_referral<'a>(
         &self,
-        executor: &Account<'a>,
         house: &mut Account<'a>,
         spin: &mut Account<'a>,
         analytics: &mut Account<'a>,
+        player: &mut Account<'a>,
+        instructions: &Account<'a>,
+        crank: &mut Account<'a>,
         ephemeral_vault: &mut Account<'a>,
         magic_program: &Account<'a>,
-        rest: &Remaining<'a>,
         args: credit_referral::CreditReferral,
     ) -> Result<()> {
         Ok(args.process(
-            executor.info.as_view(), house.info.as_view(), spin.info.as_view(), analytics.info.as_view(),
-            ephemeral_vault.info.as_view(), magic_program.info.as_view(), &views(rest),
+            house.info.as_view(), spin.info.as_view(), analytics.info.as_view(), player.info.as_view(),
+            &casino_core::crank::Fire {
+                instructions: instructions.info.as_view(), crank: crank.info.as_view(), vault: ephemeral_vault.info.as_view(),
+                magic_program: magic_program.info.as_view(),
+            },
         )?)
     }
 
-    /// The house's task finding the referrer behind a code an unlinked player's bet named.
+    /// The first step of a player's referral crank: finds the referrer behind a code an unlinked
+    /// player's bet named.
     #[instruction(discriminator = 38)]
     #[allow(clippy::too_many_arguments)]
     pub fn link_referral<'a>(
         &self,
-        executor: &Account<'a>,
         house: &mut Account<'a>,
         code: &Account<'a>,
         spin: &Account<'a>,
-        magic_context: &mut Account<'a>,
+        instructions: &Account<'a>,
+        crank: &mut Account<'a>,
+        ephemeral_vault: &mut Account<'a>,
         magic_program: &Account<'a>,
         args: link_referral::LinkReferral,
     ) -> Result<()> {
         Ok(args.process(
-            executor.info.as_view(), house.info.as_view(), code.info.as_view(), spin.info.as_view(),
-            magic_context.info.as_view(), magic_program.info.as_view(),
+            house.info.as_view(), code.info.as_view(), spin.info.as_view(),
+            &casino_core::crank::Fire {
+                instructions: instructions.info.as_view(), crank: crank.info.as_view(), vault: ephemeral_vault.info.as_view(),
+                magic_program: magic_program.info.as_view(),
+            },
         )?)
     }
 
     /// Asks the house to pay a referrer what they are owed. Anyone may send it.
     #[instruction(discriminator = 39)]
+    #[allow(clippy::too_many_arguments)]
     pub fn claim_referral<'a>(
         &self,
         claimer: &Signer<'a>,
         user: &Account<'a>,
         house: &mut Account<'a>,
         spin: &Account<'a>,
-        magic_context: &mut Account<'a>,
+        crank: &mut Account<'a>,
+        ephemeral_vault: &mut Account<'a>,
         magic_program: &Account<'a>,
+        _hydra: &Account<'a>,
     ) -> Result<()> {
         Ok(claim_referral::ClaimReferral.process(
             claimer.info.as_view(), user.info.as_view(), house.info.as_view(), spin.info.as_view(),
-            magic_context.info.as_view(), magic_program.info.as_view(),
+            crank.info.as_view(), ephemeral_vault.info.as_view(), magic_program.info.as_view(),
         )?)
     }
 
-    /// The house's task paying a referrer what they are owed, into their own ledger.
+    /// A step of a referrer's payout crank: looks at what they are owed and at their ledger, then
+    /// pays it. `rest` is the step's own accounts, then the fire's.
     #[instruction(discriminator = 40)]
-    #[allow(clippy::too_many_arguments)]
-    pub fn pay_referral<'a>(
-        &self,
-        executor: &Account<'a>,
-        house: &mut Account<'a>,
-        house_ledger: &mut Account<'a>,
-        spin: &mut Account<'a>,
-        player_ledger: &mut Account<'a>,
-        vault_program: &Account<'a>,
-        analytics: &mut Account<'a>,
-    ) -> Result<()> {
-        Ok(pay_referral::PayReferral.process(
-            executor.info.as_view(), house.info.as_view(), house_ledger.info.as_view(), spin.info.as_view(),
-            player_ledger.info.as_view(), vault_program.info.as_view(), analytics.info.as_view(),
-        )?)
+    pub fn pay_referral<'a>(&self, house: &mut Account<'a>, rest: &Remaining<'a>, args: pay_referral::PayReferral) -> Result<()> {
+        Ok(args.process(house.info.as_view(), &views(rest))?)
     }
 
-    /// The house paying a round's landed spins by itself, one each fire of the crank the ball's
-    /// callback makes. `rest` is a spin and its player's ledger for each, then the fire's own
-    /// accounts. It stands where `PaySpin` (31) did, which paid one spin from a task of its own.
+    /// A step of a table's payout crank, which the ball's callback makes: the house paying the
+    /// round's landed spins by itself, one each fire, and then crediting their referrers. `rest`
+    /// is the step's own accounts, then the fire's. It stands where `PaySpin` (31) did, which
+    /// paid one spin from a task of its own.
     #[instruction(discriminator = 42)]
-    pub fn pay_round<'a>(
-        &self,
-        house: &mut Account<'a>,
-        house_ledger: &mut Account<'a>,
-        vault_program: &Account<'a>,
-        analytics: &mut Account<'a>,
-        rest: &Remaining<'a>,
-        args: pay_round::PayRound,
-    ) -> Result<()> {
-        Ok(args.process(
-            house.info.as_view(), house_ledger.info.as_view(), vault_program.info.as_view(), analytics.info.as_view(),
-            &views(rest),
-        )?)
-    }
-
-    /// 90: temporary, for what a program sees inside the rollup and for a crank that cannot fire.
-    #[instruction(discriminator = 90)]
-    pub fn probe<'a>(&self, rest: &Remaining<'a>, args: probe::Probe) -> Result<()> {
-        Ok(args.process(&views(rest))?)
+    pub fn pay_round<'a>(&self, house: &mut Account<'a>, rest: &Remaining<'a>, args: pay_round::PayRound) -> Result<()> {
+        Ok(args.process(house.info.as_view(), &views(rest))?)
     }
 }

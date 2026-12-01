@@ -475,7 +475,10 @@ async fn main() -> Result<()> {
                 Ok(_) => println!("✅ the spin of {user} is closed, its rent back with the house"),
                 // What a referrer is owed lives on their spin: it is paid out first, then closed.
                 Err(e) if format!("{e:#}").contains(STILL_OWED) => {
-                    let claim = built(generated::Roulette::claim_referral_instruction(admin, user, house(), spin_of(&user), MAGIC_CONTEXT, MAGIC_PROGRAM))?;
+                    let claim = built(generated::Roulette::claim_referral_instruction(
+                admin, user, house(), spin_of(&user), casino_core::referral::pay_crank(&roulette::ID, &house(), &spin_of(&user)),
+                EPHEMERAL_VAULT, MAGIC_PROGRAM, casino_core::crank::HYDRA,
+            ))?;
                     rollup.send(&[claim], &[&chain.admin]).await?;
                     println!("⏸  {user} is owed referral earnings: claimed — the house's task pays them; run close-spin again once it has");
                 }
@@ -503,7 +506,10 @@ async fn main() -> Result<()> {
             let player = Player::new(&chain, &wallet, roulette::ID);
             let user = wallet.pubkey();
             let at = player.rollup().await?;
-            let ix = built(generated::Roulette::claim_referral_instruction(user, user, house(), spin_of(&user), MAGIC_CONTEXT, MAGIC_PROGRAM))?;
+            let ix = built(generated::Roulette::claim_referral_instruction(
+                user, user, house(), spin_of(&user), casino_core::referral::pay_crank(&roulette::ID, &house(), &spin_of(&user)),
+                EPHEMERAL_VAULT, MAGIC_PROGRAM, casino_core::crank::HYDRA,
+            ))?;
             at.send(&[ix], &[&wallet]).await?;
             println!("✅ claimed: the house's task pays {user} what it is owed");
             Ok(())

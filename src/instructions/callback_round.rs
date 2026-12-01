@@ -1,7 +1,8 @@
 use borsh::{BorshDeserialize, BorshSerialize};
 use casino_core::chain::*;
 use casino_core::magicblock::EPHEMERAL_VAULT_ID;
-use casino_core::{observe, pda, vault, vrf, CoreError};
+use casino_core::crank::Maker;
+use casino_core::{observe, pda, vrf, CoreError};
 
 use crate::constants::{HOUSE, HOUSE_SEEDS, RESULT_SECS, SPIN_SECS};
 use crate::utils::accounts::require;
@@ -14,8 +15,8 @@ use crate::utils::round;
 /// The VRF oracle's answer for a table's round: 32 bytes of randomness signed by the VRF identity
 /// scoped to this program. The ball lands on the table — its number, its seed, the history — and
 /// on every spin in the round, each priced as its payout will price it; then the house makes the
-/// round's payout crank (`PayRound`, a fire for each landed spin, the first when the ball has
-/// rolled its `SPIN_SECS` from the betting's close) and schedules the floor's publish of each spin
+/// table's payout crank (`PayRound`, which starts when the ball has rolled its `SPIN_SECS` from
+/// the betting's close) and schedules the floor's publish of each spin
 /// a station watches. An answer late enough to push the result's end past the one the closing tick
 /// set moves the table's clock to the new end, so the wheel rolls on from it.
 ///
@@ -24,7 +25,7 @@ use crate::utils::round;
 /// passed over, and the round lands for the rest. The round itself must be the one in the air, so
 /// a late or repeated answer is refused whole.
 /// Accounts: [vrf_identity (signer), table, house, magic_context, magic_program, clock (w),
-///            ephemeral_vault (w), hydra, bettors, spins…, the round's payout crank (w) if any]
+///            ephemeral_vault (w), hydra, bettors, spins…, the table's payout crank (w) if any]
 #[derive(BorshDeserialize, BorshSerialize)]
 pub struct CallbackRound {
     pub randomness: [u8; 32],
@@ -80,13 +81,14 @@ impl CallbackRound {
 
         let mut landed = Vec::with_capacity(spins.len());
         for spin_account in spins {
-            if let Some(user) = self.land(spin_account, t, number, house, magic_context, magic_program)? {
-                landed.push((*spin_account.address(), vault::ledger(&user)));
+            if self.land(spin_account, t, number, house, magic_context, magic_program)?.is_some() {
+                landed.push(*spin_account.address());
             }
         }
         // The house pays them by itself, one fire each, as the ball comes to rest.
         let Some(pay_crank) = pay_crank else { return Ok(()) };
-        round::schedule_pay(house, pay_crank, ephemeral_vault, magic_program, table_account.address(), t.round, &landed, rolled - now)
+        let maker = Maker { sponsor: house, sponsor_seeds: HOUSE_SEEDS, crank: pay_crank, vault: ephemeral_vault, magic_program };
+        round::schedule_pay(&maker, table_account.address(), t.round, &landed, rolled - now)
     }
 
     /// The ball, on one spin of the round: its result, and its publish if a station watches it.

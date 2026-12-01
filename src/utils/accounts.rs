@@ -6,7 +6,6 @@ use casino_core::ids::FLOOR_HOUSE;
 use casino_core::magicblock::MAGIC_CONTEXT_ID;
 use casino_core::{pda, vault, CoreError};
 
-use crate::constants::EXECUTOR;
 
 /// Refuses unless `account` is the one at `key`.
 pub fn require(account: &AccountInfo, key: &Pubkey) -> ProgramResult {
@@ -20,15 +19,6 @@ pub fn require(account: &AccountInfo, key: &Pubkey) -> ProgramResult {
 /// schedules there.
 pub fn require_magic_context(magic_context: &AccountInfo) -> ProgramResult {
     require(magic_context, &MAGIC_CONTEXT_ID)
-}
-
-/// Refuses unless the house's crank executor signed: the instruction is a task's own fire, and
-/// nobody else's.
-pub fn require_executor(executor: &AccountInfo) -> ProgramResult {
-    if !executor.is_signer() || *executor.address() != EXECUTOR {
-        return Err(CoreError::Unauthorized.into());
-    }
-    Ok(())
 }
 
 /// Refuses unless `spin_account` is `user`'s spin and `ledger` their vault ledger: what a task that

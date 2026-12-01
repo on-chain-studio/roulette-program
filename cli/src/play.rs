@@ -58,6 +58,15 @@ impl Round<'_, '_> {
         self.player.key()
     }
 
+    /// The table's clock and, with a code to send, the spin's referral crank for its link.
+    fn with_referral(&self, table: u64, user: &Pubkey) -> Vec<solarium_client::wire::AccountMeta> {
+        let mut rest = clock(table).to_vec();
+        if self.referrer.is_some() {
+            rest.push(refer(user)[0].clone());
+        }
+        rest
+    }
+
     fn referrer(&self) -> Referrer {
         Referrer(self.referrer.map(|r| r.to_bytes()))
     }
@@ -86,7 +95,7 @@ impl Round<'_, '_> {
         let resolve = built(generated::Roulette::resolve_bet_instruction(
             self.player.receipt(), vault::authority(), config(), house(), spin_of(&user), EPHEMERAL_VAULT, MAGIC_PROGRAM,
             analytics(), permission::address(&spin_of(&user)), PERMISSION_PROGRAM, table_of(table), bettors_of(table),
-            permission::address(&bettors_of(table)), MAGIC_CONTEXT, clock(table),
+            permission::address(&bettors_of(table)), MAGIC_CONTEXT, self.with_referral(table, &user),
             ResolveBet { human: user, table_id: table, consenter: session, bets, referrer: self.referrer() },
         ))?;
         self.player.play(&self.at, &[request, self.player.settle::<Roulette>(resolve)]).await?;
@@ -111,7 +120,8 @@ impl Round<'_, '_> {
         let resolve = built(generated::Roulette::resolve_set_layout_instruction(
             self.player.receipt(), vault::authority(), config(), house(), spin_of(&user), EPHEMERAL_VAULT, MAGIC_PROGRAM,
             analytics(), permission::address(&spin_of(&user)), PERMISSION_PROGRAM, table_of(table), bettors_of(table),
-            permission::address(&bettors_of(table)), MAGIC_CONTEXT, [seated],
+            permission::address(&bettors_of(table)), MAGIC_CONTEXT,
+            if self.referrer.is_some() { vec![seated, refer(&user)[0].clone(), refer(&user)[1].clone()] } else { vec![seated] },
             ResolveSetLayout { human: user, table_id: table, consenter: session, version, down: 0, bets, referrer: self.referrer() },
         ))?;
         self.player.play(&self.at, &[join, request, self.player.settle::<Roulette>(resolve)]).await?;
@@ -155,11 +165,10 @@ impl Round<'_, '_> {
             user, house(), spin_of(&user), self.player.receipt(), EPHEMERAL_VAULT, MAGIC_PROGRAM, VAULT_PROGRAM, session,
             Treasury::house::<Roulette>().ledger, MAGIC_CONTEXT,
         ))?;
-        // The magic context rides along so the collect can schedule a linked spin's credit.
-        let magic_context = solarium_client::wire::AccountMeta::new(MAGIC_CONTEXT, false);
+        // The spin's referral crank rides along so the collect can credit a linked spin's referrer.
         let resolve = built(generated::Roulette::resolve_collect_instruction(
             self.player.receipt(), vault::authority(), house(), spin_of(&user), EPHEMERAL_VAULT, MAGIC_PROGRAM, analytics(),
-            [magic_context], ResolveCollect { human: user },
+            refer(&user), ResolveCollect { human: user },
         ))?;
         self.player.play(&self.at, &[request, self.player.settle::<Roulette>(resolve)]).await?;
         self.wait(COLLECTED, "the spin collected").await.map(|_| ())
@@ -194,6 +203,14 @@ impl Round<'_, '_> {
 fn clock(table: u64) -> [solarium_client::wire::AccountMeta; 2] {
     [
         solarium_client::wire::AccountMeta::new(roulette::utils::round::tick_crank(&table_of(table)), false),
+        solarium_client::wire::AccountMeta::new_readonly(casino_core::crank::HYDRA, false),
+    ]
+}
+
+/// A spin's referral crank and Hydra: what linking it, or crediting its referrer, is done with.
+fn refer(user: &Pubkey) -> [solarium_client::wire::AccountMeta; 2] {
+    [
+        solarium_client::wire::AccountMeta::new(casino_core::referral::refer_crank(&roulette::ID, &house(), &spin_of(user)), false),
         solarium_client::wire::AccountMeta::new_readonly(casino_core::crank::HYDRA, false),
     ]
 }

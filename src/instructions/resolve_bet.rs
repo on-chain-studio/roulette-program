@@ -1,11 +1,12 @@
 use borsh::{BorshDeserialize, BorshSerialize};
 use casino_core::chain::*;
+use casino_core::crank::Maker;
 use casino_core::magicblock::{create_ephemeral_account, MEMBER_READ};
 use casino_core::observe::{self, Observable};
 use casino_core::referral::{self, Referral, Referrer};
 use casino_core::{pda, permission, CoreError};
 
-use crate::constants::{spin_members, ANALYTICS, CONFIG, HOUSE_SEEDS};
+use crate::constants::{spin_members, ANALYTICS, CONFIG, HOUSE, HOUSE_SEEDS};
 use crate::error::GameError;
 use crate::state::analytics::Analytics;
 use crate::state::config::TableConfig;
@@ -233,12 +234,17 @@ pub(crate) fn place(who: &Placer, placing: Placing, f: &Felt) -> ProgramResult {
         }
     };
     Spin::write_referral(spin_account, &section)?;
-    if let (None, Some(code)) = (section.referrer(), who.referrer) {
-        referral::schedule_link(
-            program_id, f.house, HOUSE_SEEDS, f.magic_context, f.magic_program,
-            &Pubkey::new_from_array(code), spin_account.address(), generation,
-            crate::RouletteInstruction::LINK_REFERRAL, 0,
-        )?;
+    // The spin's referral crank finds the code's owner. It is made whenever the settle names it,
+    // a code or not — the rollup refuses a transaction naming a crank it does not make — and a
+    // settle that does not name it links nobody: the player's next bet may.
+    let refer = referral::refer_crank(program_id, &HOUSE, spin_account.address());
+    if let Some(crank) = f.rest.iter().find(|account| *account.address() == refer) {
+        let code = match (section.referrer(), who.referrer) {
+            (None, Some(code)) => Pubkey::new_from_array(code),
+            _ => Pubkey::default(),
+        };
+        let maker = Maker { sponsor: f.house, sponsor_seeds: HOUSE_SEEDS, crank, vault: f.ephemeral_vault, magic_program: f.magic_program };
+        referral::schedule_link(program_id, &maker, &code, spin_account.address(), crate::RouletteInstruction::LINK_REFERRAL, 0)?;
     }
 
     // The chips are down, and nothing is paid yet. What the floor was last shown of the ball

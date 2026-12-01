@@ -4,7 +4,7 @@
 use casino_core::chain::*;
 use casino_core::observe;
 
-use crate::instructions::credit_referral::credit_stake;
+use crate::instructions::credit_referral::{credit_stake, Credit};
 use crate::state::analytics::Analytics;
 use crate::state::spin::{Spin, SpinStatus};
 
@@ -46,11 +46,10 @@ pub fn collect(
     spin_account: &AccountInfo,
     analytics_account: &AccountInfo,
     landed: &Landed,
-    house: &AccountInfo,
-    magic: Option<(&AccountInfo, &AccountInfo)>,
+    credit: Credit,
 ) -> ProgramResult {
     Analytics::book_payout(analytics_account, landed.table_id, &landed.mint, landed.amount)?;
     Spin::load_mut(spin_account)?.status = SpinStatus::Collected as u64;
     Spin::observe(spin_account, observe::SETTLED, landed.amount)?;
-    credit_stake(spin_account, house, magic)
+    credit_stake(spin_account, credit)
 }

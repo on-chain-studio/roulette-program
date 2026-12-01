@@ -95,7 +95,7 @@ impl Tick {
                     program_id, house, identity, IDENTITY_BUMP, oracle_queue, system_program, slot_hashes, vrf_program,
                     round::caller_seed(table_account.address(), t.round),
                     crate::RouletteInstruction::CALLBACK_ROUND.to_le_bytes(),
-                    round::callback_metas(table_account.address(), t.round, spins, bettors_account.address()),
+                    round::callback_metas(table_account.address(), spins, bettors_account.address()),
                     // The round rides the callback, so an answer for an earlier round can never land.
                     t.round.to_le_bytes().to_vec(),
                     HOUSE_SEEDS,

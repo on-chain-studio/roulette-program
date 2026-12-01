@@ -1,20 +1,21 @@
 use borsh::{BorshDeserialize, BorshSerialize};
 use casino_core::chain::*;
-use casino_core::magicblock::{MAGIC_CONTEXT_ID, MAGIC_PROGRAM_ID};
-use casino_core::{pda, CoreError};
+use casino_core::crank::Maker;
+use casino_core::{pda, referral, CoreError};
 
-use crate::constants::ANALYTICS;
+use crate::constants::{ANALYTICS, HOUSE, HOUSE_SEEDS};
+use crate::instructions::credit_referral::Credit;
 use crate::utils::accounts::require;
 use crate::utils::{payout, receipt};
 
 /// The vault's settle callback for a `RequestCollect`: the payout has moved (or there was none),
 /// so the spin is collected and free for the next bet. The result stays on it until then.
 ///
-/// A referred spin's referrer is credited their cut of its stake as it is collected; scheduling
-/// that takes the Magic context after these accounts, and a collect that does not name it credits
-/// nobody.
+/// A referred spin's referrer is credited their cut of its stake as it is collected: that is the
+/// spin's referral crank's to do, which is named after these accounts, and a collect that does not
+/// name it credits nobody.
 /// Accounts: [receipt, vault_authority (signer), house, spin, ephemeral_vault, magic_program,
-///            analytics, magic_context?]
+///            analytics, then the spin's referral crank (w) and hydra?]
 #[derive(BorshDeserialize, BorshSerialize)]
 pub struct ResolveCollect {
     pub human: Pubkey,
@@ -46,12 +47,12 @@ impl ResolveCollect {
             return Err(CoreError::Unauthorized.into());
         }
 
-        // The house signs the credit's schedule into the Magic program, so it must be the real one.
-        let magic = rest
-            .iter()
-            .find(|a| *a.address() == MAGIC_CONTEXT_ID)
-            .filter(|_| *magic_program.address() == MAGIC_PROGRAM_ID)
-            .map(|context| (context, magic_program));
-        payout::collect(spin_account, analytics_account, &landed, house, magic)
+        let credit = match rest.first() {
+            Some(crank) if *crank.address() == referral::refer_crank(&crate::ID, &HOUSE, spin_account.address()) => {
+                Credit::Now(Maker { sponsor: house, sponsor_seeds: HOUSE_SEEDS, crank, vault: ephemeral_vault, magic_program })
+            }
+            _ => Credit::Nobody,
+        };
+        payout::collect(spin_account, analytics_account, &landed, credit)
     }
 }
