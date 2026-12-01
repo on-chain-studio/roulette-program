@@ -4,6 +4,7 @@ use casino_core::crank::{self, Fire, Maker};
 use casino_core::{referral, vault};
 
 use crate::constants::{ANALYTICS, HOUSE, HOUSE_LEDGER, HOUSE_SEEDS};
+use crate::error::GameError;
 use crate::instructions::credit_referral::Credit;
 use crate::state::spin::{Spin, SpinStatus};
 use crate::utils::accounts::{require, require_player};
@@ -21,7 +22,8 @@ use crate::utils::{payout, round};
 ///
 /// A fire that cannot run — the player's ledger is not on the rollup — leaves the crank where it
 /// is, and the spin as it landed: that is what the player is owed, and their own `RequestCollect`
-/// pays it and closes the crank. So does a fire that finds the ball not landed yet.
+/// pays it and closes the crank. A fire that finds the ball not landed yet fails, so the crank
+/// stays due and is fired again a little later.
 ///
 /// A spin whose bet was linked, or naming a code, names its referral crank after these: paying it
 /// makes that crank credit the referrer their cut of the stake.
@@ -54,19 +56,20 @@ impl PaySpin {
 
         let landed = payout::landed(spin_account)?.filter(|landed| require_player(&landed.user, spin_account, player_ledger).is_ok());
         let Some(landed) = landed else {
-            // Its referral crank was named, so it is made: the rollup refuses a transaction naming
-            // one it does not make. It finds no code and closes.
+            // The ball has not landed yet: the fire fails, so the crank stays due and is fired
+            // again a little later.
+            if Spin::load(spin_account)?.status != SpinStatus::Collected as u64 {
+                return Err(GameError::NotRolled.into());
+            }
+            // Collected by its player since: nothing is owed. Its referral crank was named, so it
+            // is made — the rollup refuses a transaction naming one it does not make — to find no
+            // code and close.
             if let Some(maker) = refer() {
                 referral::schedule_link(
                     &crate::ID, &maker, &Pubkey::default(), spin_account.address(), crate::RouletteInstruction::LINK_REFERRAL, 0,
                 )?;
             }
-            // Collected by its player since: nothing is owed. A ball not landed yet leaves the
-            // crank as the spin's.
-            if Spin::load(spin_account)?.status == SpinStatus::Collected as u64 {
-                return fire.close(house, HOUSE_SEEDS);
-            }
-            return Ok(());
+            return fire.close(house, HOUSE_SEEDS);
         };
 
         if landed.amount > 0 {
