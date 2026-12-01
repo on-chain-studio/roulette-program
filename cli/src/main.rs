@@ -470,7 +470,13 @@ async fn main() -> Result<()> {
             // A spin is private to its player on the TEE, so the admin cannot see one to check for
             // it: this sends, and the program refuses a spin that is not there.
             let rollup = chain.rollup().await?;
-            let ix = built(generated::Roulette::close_spin_instruction(admin, house(), spin_of(&user), EPHEMERAL_VAULT, MAGIC_PROGRAM, analytics(), CloseSpin { user }))?;
+            // A spin with a bet still down has its payout crank, which is closed with it.
+            let pay = play::pay(&user);
+            let rest = match rollup.account(&pay.pubkey).await? {
+                Some(_) => vec![pay, solarium_client::wire::AccountMeta::new_readonly(casino_core::crank::HYDRA, false)],
+                None => vec![],
+            };
+            let ix = built(generated::Roulette::close_spin_instruction(admin, house(), spin_of(&user), EPHEMERAL_VAULT, MAGIC_PROGRAM, analytics(), rest, CloseSpin { user }))?;
             match rollup.send(&[ix], &[&chain.admin]).await {
                 Ok(_) => println!("✅ the spin of {user} is closed, its rent back with the house"),
                 // What a referrer is owed lives on their spin: it is paid out first, then closed.

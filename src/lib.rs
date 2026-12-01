@@ -15,7 +15,7 @@
 //!                                    (a bet at a still wheel opens the round and schedules its Tick)
 //! Tick at the deadline ──▶ betting closed (Spinning) ── VRF ──▶ CallbackRound:
 //!                          the ball lands on the table and on every spin in the round (Rolled)
-//! PayRound, the house's crank ─▶ paid, spin Collected                 (a loss moves nothing)
+//! PaySpin, the spin's crank ──▶ paid, spin Collected                  (a loss moves nothing)
 //! ```
 //!
 //! The whole layout is committed and paid for before the betting closes and the ball is asked
@@ -58,7 +58,7 @@ pub mod instructions {
     pub mod join_table;
     pub mod leave_table;
     pub mod set_layout;
-    pub mod pay_round;
+    pub mod pay_spin;
     pub mod seat_player;
     pub mod unseat_player;
     pub mod refresh_player;
@@ -195,11 +195,12 @@ impl Roulette {
         ephemeral_vault: &mut Account<'a>,
         magic_program: &Account<'a>,
         analytics: &mut Account<'a>,
+        rest: &Remaining<'a>,
         args: close_spin::CloseSpin,
     ) -> Result<()> {
         Ok(args.process(
             admin.info.as_view(), house.info.as_view(), spin.info.as_view(), ephemeral_vault.info.as_view(), magic_program.info.as_view(),
-            analytics.info.as_view(),
+            analytics.info.as_view(), &views(rest),
         )?)
     }
 
@@ -788,12 +789,24 @@ impl Roulette {
         Ok(args.process(house.info.as_view(), &views(rest))?)
     }
 
-    /// A step of a table's payout crank, which the ball's callback makes: the house paying the
-    /// round's landed spins by itself, one each fire, and then crediting their referrers. `rest`
-    /// is the step's own accounts, then the fire's. It stands where `PaySpin` (31) did, which
-    /// paid one spin from a task of its own.
+    /// The fire of a spin's payout crank, which its bet makes: the house paying a landed spin by
+    /// itself. `rest` is the spin's referral crank, if its bet was referred, then the fire's own
+    /// accounts. It stands where `PaySpin` (31) did, a task the executor signed.
     #[instruction(discriminator = 42)]
-    pub fn pay_round<'a>(&self, house: &mut Account<'a>, rest: &Remaining<'a>, args: pay_round::PayRound) -> Result<()> {
-        Ok(args.process(house.info.as_view(), &views(rest))?)
+    #[allow(clippy::too_many_arguments)]
+    pub fn pay_spin<'a>(
+        &self,
+        house: &mut Account<'a>,
+        house_ledger: &mut Account<'a>,
+        spin: &mut Account<'a>,
+        player_ledger: &mut Account<'a>,
+        vault_program: &Account<'a>,
+        analytics: &mut Account<'a>,
+        rest: &Remaining<'a>,
+    ) -> Result<()> {
+        Ok(pay_spin::PaySpin.process(
+            house.info.as_view(), house_ledger.info.as_view(), spin.info.as_view(), player_ledger.info.as_view(),
+            vault_program.info.as_view(), analytics.info.as_view(), &views(rest),
+        )?)
     }
 }

@@ -88,9 +88,7 @@ impl CreditReferral {
 pub enum Credit<'a> {
     /// Nobody is credited: the collect named no crank to do it with.
     Nobody,
-    /// The round's payout crank credits it after its last payout: the spin is marked for it.
-    AfterTheRound,
-    /// The player's own referral crank credits it, made now.
+    /// The spin's referral crank credits it, made now.
     Now(Maker<'a>),
 }
 
@@ -109,12 +107,6 @@ pub(crate) fn owed_cut(spin_account: &AccountInfo) -> Result<Option<(Pubkey, u64
 pub(crate) fn credit_stake(spin_account: &AccountInfo, credit: Credit) -> ProgramResult {
     match credit {
         Credit::Nobody => Ok(()),
-        Credit::AfterTheRound => {
-            if owed_cut(spin_account)?.is_some() {
-                Spin::load_mut(spin_account)?.arming = 1;
-            }
-            Ok(())
-        }
         Credit::Now(maker) => match owed_cut(spin_account)? {
             Some((referrer, cut)) => referral::schedule_credit(
                 &crate::ID, &maker, spin_account.address(), &referrer, &ANALYTICS,

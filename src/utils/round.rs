@@ -5,11 +5,11 @@
 
 use casino_core::chain::*;
 use casino_core::crank::Maker;
-use casino_core::ids::VRF_PROGRAM;
+use casino_core::ids::{VAULT_PROGRAM, VRF_PROGRAM};
 use casino_core::magicblock::{create_ephemeral_account, resize_ephemeral_account, EPHEMERAL_VAULT_ID, MEMBER_READ};
-use casino_core::{crank, observe, pda, permission, vrf, CoreError};
+use casino_core::{crank, observe, pda, permission, referral, vault, vrf, CoreError};
 
-use crate::constants::{list_members, HOUSE, HOUSE_SEEDS, IDENTITY, ORACLE_QUEUE, SLOT_HASHES, SYSTEM_PROGRAM};
+use crate::constants::{list_members, ANALYTICS, HOUSE, HOUSE_LEDGER, HOUSE_SEEDS, IDENTITY, ORACLE_QUEUE, SLOT_HASHES, SYSTEM_PROGRAM};
 use crate::state::config::{Config, TableConfig};
 use crate::state::table::{Bettors, Phase, RoundTerms, Seated, Table};
 use crate::RouletteInstruction as ix;
@@ -237,11 +237,10 @@ pub fn caller_seed(table: &Pubkey, round: u64) -> [u8; 32] {
 /// The accounts the round's VRF callback is called with, after the identity that signs it: the
 /// table, then the house, the Magic context and the Magic program (for the floor's publish of
 /// each watched spin), then the table's clock, the rollup's vault and Hydra (a late answer moves
-/// the clock), the bettors' list, every spin in the round and, when there is one, the table's
-/// payout crank.
+/// the clock), the bettors' list and every spin in the round.
 pub fn callback_metas(table: &Pubkey, spins: &[[u8; 32]], bettors: &Pubkey) -> Vec<vrf::SerializableAccountMeta> {
     let meta = |pubkey, is_writable| vrf::SerializableAccountMeta { pubkey, is_signer: false, is_writable };
-    let mut metas = Vec::with_capacity(9 + spins.len());
+    let mut metas = Vec::with_capacity(8 + spins.len());
     metas.push(meta(*table, true));
     metas.extend(observe::callback_metas(&HOUSE));
     metas.push(meta(tick_crank(table), true));
@@ -249,50 +248,55 @@ pub fn callback_metas(table: &Pubkey, spins: &[[u8; 32]], bettors: &Pubkey) -> V
     metas.push(meta(crank::HYDRA, false));
     metas.push(meta(*bettors, true));
     metas.extend(spins.iter().map(|k| meta(Pubkey::new_from_array(*k), true)));
-    if !spins.is_empty() {
-        metas.push(meta(pay_crank(table), true));
-    }
     metas
 }
 
-// ── the round's payouts ────────────────────────────────────────────────────────────────────────
+// ── a spin's payout ────────────────────────────────────────────────────────────────────────────
 
-/// The seed of a table's payout crank: one per table, so a round's crank takes the place of an
-/// earlier round's that could not finish.
-pub fn pay_seed(table: &Pubkey) -> [u8; 32] {
-    crank::seed(&[crate::ID.as_ref(), b"pay", table.as_ref()])
+/// The seed of a spin's payout crank: one per spin, made by the round's first bet on it and
+/// closed by whatever pays the spin — the crank's own fire, or the player's collect — or takes
+/// its bet off. A spin that is not collected has its crank.
+pub fn pay_seed(spin: &Pubkey) -> [u8; 32] {
+    crank::seed(&[crate::ID.as_ref(), b"pay", spin.as_ref()])
 }
 
-pub fn pay_crank(table: &Pubkey) -> Pubkey {
-    crank::address(&HOUSE, &pay_seed(table))
+pub fn pay_crank(spin: &Pubkey) -> Pubkey {
+    crank::address(&HOUSE, &pay_seed(spin))
 }
 
-/// A step of `PayRound` (see it for each `stage`'s own accounts), as the table's payout crank
-/// holds it.
-/// Accounts: [house (w), the step's own, then the fire's own (`crank::tail`)]
-pub fn pay_instruction(table: &Pubkey, round: u64, stage: u8, own: Vec<AccountMeta>, amounts: &[u64]) -> Instruction {
-    let mut data = ix::PAY_ROUND.to_le_bytes().to_vec();
-    data.extend_from_slice(table.as_ref());
-    data.extend_from_slice(&round.to_le_bytes());
-    data.push(stage);
-    data.extend_from_slice(&(amounts.len() as u32).to_le_bytes());
-    for amount in amounts {
-        data.extend_from_slice(&amount.to_le_bytes());
+/// The `PaySpin` a spin's payout crank fires, paying `player`'s ledger, and crediting the
+/// referrer of a spin that is linked, or linking, through its referral crank.
+/// Accounts: [house (w), house_ledger (w), spin (w), player_ledger (w), vault_program,
+///            analytics (w), the spin's referral crank (w)?, then the fire's own (`crank::tail`)]
+pub fn pay_instruction(spin: &Pubkey, player: &Pubkey, referred: bool) -> Instruction {
+    let mut accounts = vec![
+        AccountMeta::new(HOUSE, false),
+        AccountMeta::new(HOUSE_LEDGER, false),
+        AccountMeta::new(*spin, false),
+        AccountMeta::new(vault::ledger(player), false),
+        AccountMeta::new_readonly(VAULT_PROGRAM, false),
+        AccountMeta::new(ANALYTICS, false),
+    ];
+    if referred {
+        accounts.push(AccountMeta::new(referral::refer_crank(&crate::ID, &HOUSE, spin), false));
     }
-    let mut accounts = vec![AccountMeta::new(HOUSE, false)];
-    accounts.extend(own);
-    accounts.extend(crank::tail(&HOUSE, &pay_seed(table)));
-    Instruction { program_id: crate::ID, accounts, data }
+    accounts.extend(crank::tail(&HOUSE, &pay_seed(spin)));
+    Instruction { program_id: crate::ID, accounts, data: ix::PAY_SPIN.to_le_bytes().to_vec() }
 }
 
-/// Makes the table's payout crank for `spins`, to start `secs` from now, when the ball has rolled
-/// its time. A round none of whose spins landed still gets its crank, which closes itself: the
-/// callback was handed the account, and the rollup refuses a transaction that names one it does
-/// not make.
-pub fn schedule_pay(maker: &Maker, table: &Pubkey, round: u64, spins: &[Pubkey], secs: i64) -> ProgramResult {
-    if *maker.crank.address() != pay_crank(table) {
-        return Err(CoreError::InvalidPDA.into());
+/// The spin's payout crank among a settle's trailing accounts: every bet's settle names it.
+pub fn pay_maker<'a>(
+    house: &'a AccountInfo, ephemeral_vault: &'a AccountInfo, magic_program: &'a AccountInfo, spin: &Pubkey, rest: &'a [AccountInfo],
+) -> Option<Maker<'a>> {
+    let key = pay_crank(spin);
+    let crank = rest.iter().find(|account| *account.address() == key)?;
+    Some(Maker { sponsor: house, sponsor_seeds: HOUSE_SEEDS, crank, vault: ephemeral_vault, magic_program })
+}
+
+/// Closes the spin's payout crank, if it is there: the spin is paid, or its bet is off.
+pub fn close_pay(maker: &Maker) -> ProgramResult {
+    if maker.crank.data_len() == 0 {
+        return Ok(());
     }
-    let own = spins.iter().map(|spin| AccountMeta::new_readonly(*spin, false)).collect();
-    maker.schedule(&pay_instruction(table, round, crate::instructions::pay_round::RESOLVE, own, &[]), pay_seed(table), crank::after(secs)?, 1)
+    crank::cancel(maker.sponsor, maker.sponsor_seeds, maker.crank, maker.vault, maker.magic_program)
 }

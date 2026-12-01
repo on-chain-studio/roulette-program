@@ -6,7 +6,7 @@ use casino_core::observe::{self, Observable};
 use casino_core::referral::{self, Referral, Referrer};
 use casino_core::{pda, permission, CoreError};
 
-use crate::constants::{spin_members, ANALYTICS, CONFIG, HOUSE, HOUSE_SEEDS};
+use crate::constants::{spin_members, ANALYTICS, CONFIG, HOUSE, HOUSE_SEEDS, SPIN_SECS};
 use crate::error::GameError;
 use crate::state::analytics::Analytics;
 use crate::state::config::TableConfig;
@@ -194,7 +194,11 @@ pub(crate) fn place(who: &Placer, placing: Placing, f: &Felt) -> ProgramResult {
         if down.is_none() {
             return Err(GameError::InvalidBet.into());
         }
-        return take_off(f, who.table_id, down_stake, version, &terms);
+        take_off(f, who.table_id, down_stake, version, &terms)?;
+        // The bet is off, and so is its payout: the spin's crank goes with it.
+        let pay = round::pay_maker(f.house, f.ephemeral_vault, f.magic_program, spin_account.address(), f.rest)
+            .ok_or(ProgramError::NotEnoughAccountKeys)?;
+        return round::close_pay(&pay);
     }
     let stake = layout::check(&terms, &layout)?;
 
@@ -234,6 +238,20 @@ pub(crate) fn place(who: &Placer, placing: Placing, f: &Felt) -> ProgramResult {
         }
     };
     Spin::write_referral(spin_account, &section)?;
+    // The spin's payout crank, made by the round's first bet on it to fire when the ball has
+    // rolled its time; more chips, or another layout, ride the same crank. Its fire credits the
+    // referrer of a spin that is linked, or that this bet may link.
+    if down.is_none() {
+        let pay = round::pay_maker(f.house, f.ephemeral_vault, f.magic_program, spin_account.address(), f.rest)
+            .ok_or(ProgramError::NotEnoughAccountKeys)?;
+        let rolls_in = Table::read(f.table_account)?.deadline + SPIN_SECS - unix_timestamp()?;
+        let referred = section.referrer().is_some() || who.referrer.is_some();
+        pay.schedule(
+            &round::pay_instruction(spin_account.address(), &who.human, referred),
+            round::pay_seed(spin_account.address()), casino_core::crank::after(rolls_in)?, 1,
+        )?;
+    }
+
     // The spin's referral crank finds the code's owner. It is made whenever the settle names it,
     // a code or not — the rollup refuses a transaction naming a crank it does not make — and a
     // settle that does not name it links nobody: the player's next bet may.

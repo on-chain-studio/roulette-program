@@ -58,9 +58,10 @@ impl Round<'_, '_> {
         self.player.key()
     }
 
-    /// The table's clock and, with a code to send, the spin's referral crank for its link.
+    /// The table's clock, the spin's payout crank and, with a code to send, its referral crank.
     fn with_referral(&self, table: u64, user: &Pubkey) -> Vec<solarium_client::wire::AccountMeta> {
         let mut rest = clock(table).to_vec();
+        rest.push(pay(user));
         if self.referrer.is_some() {
             rest.push(refer(user)[0].clone());
         }
@@ -104,7 +105,7 @@ impl Round<'_, '_> {
 
     /// The browser's bet: sit (refreshing the session key's seat), then "my layout for this round
     /// is `bets`" as `version`, its settle naming the seated list so the bet keeps the seat.
-    async fn set_layout(&self, table: u64, bets: Vec<PlaceBet>, version: u64) -> Result<()> {
+    async fn set_layout(&self, table: u64, bets: Vec<PlaceBet>, version: u64, down: u64) -> Result<()> {
         let (user, session) = (self.user(), self.player.session.pubkey());
         let join = built(generated::Roulette::join_table_instruction(
             session, config(), house(), table_of(table), bettors_of(table), permission::address(&bettors_of(table)),
@@ -121,8 +122,8 @@ impl Round<'_, '_> {
             self.player.receipt(), vault::authority(), config(), house(), spin_of(&user), EPHEMERAL_VAULT, MAGIC_PROGRAM,
             analytics(), permission::address(&spin_of(&user)), PERMISSION_PROGRAM, table_of(table), bettors_of(table),
             permission::address(&bettors_of(table)), MAGIC_CONTEXT,
-            if self.referrer.is_some() { vec![seated, refer(&user)[0].clone(), refer(&user)[1].clone()] } else { vec![seated] },
-            ResolveSetLayout { human: user, table_id: table, consenter: session, version, down: 0, bets, referrer: self.referrer() },
+            if self.referrer.is_some() { vec![seated, pay(&user), refer(&user)[0].clone(), refer(&user)[1].clone()] } else { vec![seated, pay(&user), refer(&user)[1].clone()] },
+            ResolveSetLayout { human: user, table_id: table, consenter: session, version, down, bets, referrer: self.referrer() },
         ))?;
         self.player.play(&self.at, &[join, request, self.player.settle::<Roulette>(resolve)]).await?;
         Ok(())
@@ -137,7 +138,7 @@ impl Round<'_, '_> {
                     println!("  … round {} is closed, the ball in the air: waiting for the next", t.round);
                     casino_ops::sleep(1_000).await;
                 }
-                _ if self.by_layout => return self.set_layout(table, bets, 1).await,
+                _ if self.by_layout => return self.set_layout(table, bets, 1, 0).await,
                 _ => return self.bet(table, bets).await,
             }
         }
@@ -165,10 +166,11 @@ impl Round<'_, '_> {
             user, house(), spin_of(&user), self.player.receipt(), EPHEMERAL_VAULT, MAGIC_PROGRAM, VAULT_PROGRAM, session,
             Treasury::house::<Roulette>().ledger, MAGIC_CONTEXT,
         ))?;
-        // The spin's referral crank rides along so the collect can credit a linked spin's referrer.
+        // The spin's payout crank rides along, which the collect closes, and its referral crank,
+        // so the collect can credit a linked spin's referrer.
         let resolve = built(generated::Roulette::resolve_collect_instruction(
             self.player.receipt(), vault::authority(), house(), spin_of(&user), EPHEMERAL_VAULT, MAGIC_PROGRAM, analytics(),
-            refer(&user), ResolveCollect { human: user },
+            [pay(&user), refer(&user)[0].clone(), refer(&user)[1].clone()], ResolveCollect { human: user },
         ))?;
         self.player.play(&self.at, &[request, self.player.settle::<Roulette>(resolve)]).await?;
         self.wait(COLLECTED, "the spin collected").await.map(|_| ())
@@ -207,6 +209,11 @@ fn clock(table: u64) -> [solarium_client::wire::AccountMeta; 2] {
     ]
 }
 
+/// A spin's payout crank: every bet's settle names it, and so does a collect.
+pub fn pay(user: &Pubkey) -> solarium_client::wire::AccountMeta {
+    solarium_client::wire::AccountMeta::new(roulette::utils::round::pay_crank(&spin_of(user)), false)
+}
+
 /// A spin's referral crank and Hydra: what linking it, or crediting its referrer, is done with.
 fn refer(user: &Pubkey) -> [solarium_client::wire::AccountMeta; 2] {
     [
@@ -242,6 +249,18 @@ pub async fn play(chain: &Chain, wallet: &Keypair, table: u64, close: bool, by_l
     if let Some(t) = round.wheel(table).await? {
         let players = if t.bettors == 1 { "alone so far".to_string() } else { format!("with {} players", t.bettors) };
         println!("  ✅ in round {} at table {table}, {players}; betting closes in {}s", spin.round, (t.deadline - now()).max(0));
+    }
+
+    // TAKE_OFF=1 with --set-layout: the bet comes off before the ball, and its payout crank with it.
+    if by_layout && std::env::var("TAKE_OFF").is_ok() {
+        let crank = pay(&player.key()).pubkey;
+        println!("  ✅ its payout crank is {}", if round.at.account(&crank).await?.is_some() { "there" } else { "MISSING" });
+        round.set_layout(table, vec![], 2, spin.stake).await?;
+        let spin = round.wait(COLLECTED, "the bet coming off").await?;
+        let ledger = player.ledger_at(&round.at).await?.map(|l| l.sol).unwrap_or(0);
+        println!("  ✅ the bet is off: stake {} SOL on the spin, ledger back at {} (was {})", sol(spin.stake), sol(ledger), sol(before));
+        println!("  ✅ its payout crank is {}", if round.at.account(&crank).await?.is_some() { "STILL THERE" } else { "gone" });
+        return Ok(());
     }
 
     println!("3. the ball");
