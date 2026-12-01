@@ -609,11 +609,12 @@ dependencies = [
 [[package]]
 name = "casino-core"
 version = "0.1.0"
-source = "git+ssh://git@github.com/on-chain-studio/casino-core.git#e936b618fc94eafa713fbde0665f7494f23c0149"
+source = "git+ssh://git@github.com/on-chain-studio/casino-core.git#b0680f88cadb9362c464764ca6e53b948e4a88fd"
 dependencies = [
  "borsh",
  "bytemuck",
  "ephemeral-rollups-pinocchio",
+ "hydra-api",
  "pinocchio",
  "sha2 0.10.9",
  "solana-address",
@@ -658,6 +659,16 @@ dependencies = [
  "either",
  "memchr",
  "unreachable",
+]
+
+[[package]]
+name = "const-crypto"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1c06f1eb05f06cf2e380fdded278fbf056a38974299d77960555a311dcf91a52"
+dependencies = [
+ "keccak-const",
+ "sha2-const-stable",
 ]
 
 [[package]]
@@ -1063,11 +1074,12 @@ dependencies = [
 
 [[package]]
 name = "ephemeral-rollups-pinocchio"
-version = "0.17.3"
+version = "0.18.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f90e6f8c586c2fe9e3ff06e18644b9d5ec26d23f0d457acfa154013b2ec7c2d5"
+checksum = "422b7766529c5697db266b1432553086fad09596f604f45830a34b7c1f742e83"
 dependencies = [
  "bincode 2.0.1",
+ "const-crypto",
  "hydra-api",
  "pinocchio",
  "pinocchio-system",
@@ -1466,6 +1478,12 @@ checksum = "cb26cec98cce3a3d96cbb7bced3c4b16e3d13f27ec56dbd62cbc8f39cfb9d653"
 dependencies = [
  "cpufeatures 0.2.17",
 ]
+
+[[package]]
+name = "keccak-const"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "57d8d8ce877200136358e0bbff3a77965875db3af755a11e1fa6b1b3e2df13ea"
 
 [[package]]
 name = "lazy_static"

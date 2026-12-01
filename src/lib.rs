@@ -66,6 +66,7 @@ pub mod instructions {
     pub mod link_referral;
     pub mod claim_referral;
     pub mod pay_referral;
+    pub mod probe;
 }
 
 pub mod state;
@@ -797,6 +798,55 @@ impl Roulette {
         Ok(pay_referral::PayReferral.process(
             executor.info.as_view(), house.info.as_view(), house_ledger.info.as_view(), spin.info.as_view(),
             player_ledger.info.as_view(), vault_program.info.as_view(), analytics.info.as_view(),
+        )?)
+    }
+
+    /// 90–92 are a probe of Hydra cranks the program makes itself: temporary, and answered by
+    /// nothing once the round's task is on them.
+    #[instruction(discriminator = 90)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn probe_schedule<'a>(
+        &self,
+        admin: &Signer<'a>,
+        house: &mut Account<'a>,
+        probe: &mut Account<'a>,
+        crank: &mut Account<'a>,
+        ephemeral_vault: &mut Account<'a>,
+        magic_program: &Account<'a>,
+        args: probe::ProbeSchedule,
+    ) -> Result<()> {
+        Ok(args.process(
+            admin.info.as_view(), house.info.as_view(), probe.info.as_view(), crank.info.as_view(),
+            ephemeral_vault.info.as_view(), magic_program.info.as_view(),
+        )?)
+    }
+
+    #[instruction(discriminator = 91)]
+    pub fn probe_fire<'a>(
+        &self,
+        probe: &mut Account<'a>,
+        instructions: &Account<'a>,
+        rest: &Remaining<'a>,
+        args: probe::ProbeFire,
+    ) -> Result<()> {
+        Ok(args.process(probe.info.as_view(), instructions.info.as_view(), &views(rest))?)
+    }
+
+    #[instruction(discriminator = 92)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn probe_close<'a>(
+        &self,
+        admin: &Signer<'a>,
+        house: &mut Account<'a>,
+        probe: &mut Account<'a>,
+        crank: &mut Account<'a>,
+        ephemeral_vault: &mut Account<'a>,
+        magic_program: &Account<'a>,
+        args: probe::ProbeClose,
+    ) -> Result<()> {
+        Ok(args.process(
+            admin.info.as_view(), house.info.as_view(), probe.info.as_view(), crank.info.as_view(),
+            ephemeral_vault.info.as_view(), magic_program.info.as_view(),
         )?)
     }
 }
