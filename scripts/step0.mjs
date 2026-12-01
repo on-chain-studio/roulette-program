@@ -312,3 +312,10 @@ if (stage === 'stuck') {
     console.log(`the house: ${start} -> ${await balance(HOUSE)} lamports`)
   }
 }
+if (stage === 'version') {
+  // The build that looks at a ledger's owner takes two accounts before the fire's own; the one
+  // before it took four and answers NotEnoughAccountKeys.
+  const dummy = [meta(HOUSE, true), meta(INSTRUCTIONS), meta(MAGIC), meta(INSTRUCTIONS), meta(INSTRUCTIONS), meta(VAULT), meta(MAGIC), meta(HYDRA)]
+  const sim = await simulate([{ program: ROULETTE, accounts: dummy, data: concat([u64(40), [0]]) }], admin)
+  console.log(`PayReferral's look with two accounts of its own: ${JSON.stringify(sim.err)}`)
+}
