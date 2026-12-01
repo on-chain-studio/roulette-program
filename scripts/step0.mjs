@@ -256,3 +256,59 @@ if (stage === 'records') {
     await show('its record, basenet:  ', recordOf(key), BASE)
   }
 }
+const probe = (mode, { id = 0, delay = 0, ghost = new Uint8Array(32), data = 0, accounts = [] } = {}) => ({
+  program: ROULETTE, accounts, data: concat([u64(90), [mode], u64(id), u64(delay), ghost, u64(data)]),
+})
+const adminAccounts = id => [meta(admin.pubkey, true, true), meta(HOUSE, true), meta(crankOf(id), true), meta(VAULT, true), meta(MAGIC), meta(HYDRA)]
+if (stage === 'look') {
+  const named = {
+    'admin ledger': ledgerOf(admin.pubkey), "admin ledger's record": recordOf(ledgerOf(admin.pubkey)),
+    "house ledger's record": recordOf(ledgerOf(HOUSE)), "stranger ledger's record": recordOf(ledgerOf(stranger.pubkey)),
+  }
+  const url = as(admin)
+  console.log('as the program sees them:')
+  for (const [label, key] of Object.entries(named)) {
+    const { wire } = transaction([probe(0, { accounts: [meta(key)] })], admin, await blockhash(url))
+    const reply = await call(url, 'simulateTransaction', [wire, { encoding: 'base64', sigVerify: true, commitment: 'processed' }]).catch(error => ({ refused: error.message }))
+    if (reply.refused) { console.log(`  ${label}: ${reply.refused}`); continue }
+    const at = Uint8Array.from(Buffer.from(reply.value.returnData?.data?.[0] ?? '', 'base64'))
+    if (at.length < 76) { console.log(`  ${label}: nothing returned (${JSON.stringify(reply.value.err)})`); continue }
+    const len = at[32] | (at[33] << 8) | (at[34] << 16)
+    console.log(`  ${label}: owner ${encode58(at.slice(0, 32))}, ${len} bytes, authority@8 ${len >= 40 ? encode58(at.slice(44, 76)) : '-'}`)
+  }
+  const write = await simulate([{ program: ROULETTE, accounts: [meta(ledgerOf(admin.pubkey), true)], data: u64(0) }], admin)
+  console.log(`a no-op naming the admin ledger writable: ${JSON.stringify(write.err)}`)
+}
+if (stage === 'stuck') {
+  const ghost = sha256([utf8('nobody-' + Date.now())])
+  const cases = { 1: { data: 255 }, 2: { data: 0, ghost } }
+  const seen = { 1: [], 2: [] }
+  const sockets = []
+  for (const id of [1, 2]) {
+    const ws = new WebSocket(as(admin).replace('https://', 'wss://'))
+    await new Promise(done => { ws.onopen = done })
+    ws.send(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'logsSubscribe', params: [{ mentions: [encode58(crankOf(id))] }, { commitment: 'processed' }] }))
+    ws.onmessage = event => { const v = JSON.parse(event.data).params?.result; if (v) seen[id].push({ slot: v.context.slot, err: v.value.err }) }
+    sockets.push(ws)
+  }
+  await sleep(500)
+  try {
+    for (const id of [1, 2]) {
+      const made = await send([probe(1, { id, delay: 100, ...cases[id], accounts: adminAccounts(id) })], admin)
+      console.log(`crank ${id} (${id === 1 ? 'its fire errors in the program' : 'its fire names a missing account writable'}): made ${JSON.stringify(made.err)}, due ${(await crank(id))?.next}`)
+    }
+    for (const wait of [15, 45]) {
+      await sleep(wait * 1000)
+      for (const id of [1, 2]) {
+        const now = await crank(id)
+        const slots = seen[id].map(s => s.slot)
+        console.log(`after ${wait === 15 ? 15 : 60}s crank ${id}: ${now ? `still there, executed ${now.executed}, remaining ${now.remaining}` : 'gone'}; attempts seen in the log stream: ${seen[id].length}` +
+          (slots.length ? `, slots ${slots.map(x => x - slots[0]).join(' ')} after the first; errors ${[...new Set(seen[id].map(s => JSON.stringify(s.err)))].join(' ')}` : ''))
+      }
+    }
+  } finally {
+    sockets.forEach(ws => ws.close())
+    for (const id of [1, 2]) if (await account(crankOf(id))) console.log(`closed crank ${id}: ${JSON.stringify((await send([probe(2, { id, accounts: adminAccounts(id) })], admin)).err)}`)
+    console.log(`the house: ${start} -> ${await balance(HOUSE)} lamports`)
+  }
+}
