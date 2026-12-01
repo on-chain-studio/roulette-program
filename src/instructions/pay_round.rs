@@ -2,7 +2,6 @@ use borsh::{BorshDeserialize, BorshSerialize};
 use casino_core::chain::*;
 use casino_core::crank::{self, Fire};
 use casino_core::ids::VAULT_PROGRAM;
-use casino_core::magicblock::{delegation_record, same_rollup};
 use casino_core::{referral, vault};
 
 use crate::constants::{ANALYTICS, HOUSE, HOUSE_LEDGER, HOUSE_SEEDS};
@@ -13,7 +12,7 @@ use crate::utils::accounts::{require, require_player};
 use crate::utils::round::{self, pay_instruction};
 use crate::utils::payout;
 
-/// Finds each landed spin's player ledger and that ledger's delegation record.
+/// Finds each landed spin's player ledger.
 pub const RESOLVE: u8 = 0;
 /// Looks at which of those ledgers are this rollup's to write.
 pub const LOOK: u8 = 1;
@@ -29,10 +28,11 @@ pub const CREDIT: u8 = 4;
 /// ball has rolled its time. Each step is refused unless it is that crank's own fire, and each
 /// puts the next in its own place:
 ///
-/// - `RESOLVE` reads each landed spin's player and names their ledger and its delegation record.
-/// - `LOOK` keeps the spins whose ledger is this rollup's to write. A ledger taken home still
-///   reads as present here but cannot be written; a fire that named it would be refused, and the
-///   rest of the table with it. A spin left out stays for its player's own `RequestCollect`.
+/// - `RESOLVE` reads each landed spin's player and names their ledger.
+/// - `LOOK` keeps the spins whose ledger is this rollup's to write: one the vault owns here. A
+///   ledger that is leaving is the delegation program's; a fire that named it writable would be
+///   refused, and the rest of the table with it. A spin left out stays for its player's own
+///   `RequestCollect`.
 /// - `PAY` fires once for each spin kept: a `settle` from the house's ledger to the player's,
 ///   signed by the house, and the spin collected. A loss moves nothing and is collected all the
 ///   same. A spin already collected, or closed since, is passed over.
@@ -43,8 +43,7 @@ pub const CREDIT: u8 = 4;
 /// Accounts: [house (w), the step's own, then instructions, crank (w), ephemeral_vault (w),
 ///            magic_program, hydra]. The step's own —
 ///   `RESOLVE`:     [spin…]
-///   `LOOK`:        [the house ledger's delegation record, then for each spin: spin, its player's
-///                   ledger, that ledger's delegation record]
+///   `LOOK`:        [for each spin: spin, its player's ledger]
 ///   `PAY`:         [house_ledger (w), vault_program, analytics (w), then for each: spin (w),
 ///                   ledger (w)]
 ///   `CREDIT_LOOK`: [a referrer's spin for each of `amounts`]
@@ -79,23 +78,21 @@ impl PayRound {
 
         match self.stage {
             RESOLVE => {
-                let mut next = vec![read(&delegation_record(&HOUSE_LEDGER))];
+                let mut next = Vec::new();
                 for spin_account in own {
                     let Ok(Some(landed)) = payout::landed(spin_account) else { continue };
-                    let ledger = vault::ledger(&landed.user);
-                    next.extend([read(spin_account.address()), read(&ledger), read(&delegation_record(&ledger))]);
+                    next.extend([read(spin_account.address()), read(&vault::ledger(&landed.user))]);
                 }
-                if next.len() == 1 {
+                if next.is_empty() {
                     return fire.close(house, HOUSE_SEEDS);
                 }
                 maker.next(&step(LOOK, next, &[]), seed)
             }
             LOOK => {
-                let Some((house_record, spins)) = own.split_first() else { return Err(ProgramError::NotEnoughAccountKeys) };
                 let mut next = vec![write(&HOUSE_LEDGER), read(&VAULT_PROGRAM), write(&ANALYTICS)];
                 let mut kept = 0u64;
-                for spin in spins.chunks_exact(3) {
-                    if same_rollup(&spin[2], house_record) && matches!(payout::landed(&spin[0]), Ok(Some(_))) {
+                for spin in own.chunks_exact(2) {
+                    if spin[1].owned_by(&VAULT_PROGRAM) && matches!(payout::landed(&spin[0]), Ok(Some(_))) {
                         next.extend([write(spin[0].address()), write(spin[1].address())]);
                         kept += 1;
                     }

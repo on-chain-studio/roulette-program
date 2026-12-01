@@ -1,7 +1,7 @@
 use borsh::{BorshDeserialize, BorshSerialize};
 use casino_core::chain::*;
 use casino_core::crank::{self, Fire};
-use casino_core::magicblock::same_rollup;
+use casino_core::ids::VAULT_PROGRAM;
 use casino_core::referral;
 
 use crate::constants::{ANALYTICS, HOUSE, HOUSE_LEDGER, HOUSE_SEEDS};
@@ -14,12 +14,12 @@ use crate::utils::accounts::{require, require_player};
 /// claim makes, and refused unless it is that crank's own fire.
 ///
 /// It fires twice. First it looks: at the spin and what it is owed, and at whether the referrer's
-/// ledger is this rollup's to write — a ledger taken home still reads as present here, so it is
-/// its delegation record that is looked at, beside the house ledger's own. Nothing owed, or a
-/// ledger that cannot be paid, closes the crank and what is owed stays owed. Otherwise it puts the
+/// ledger is this rollup's to write, which it is while the vault owns it here: one that is leaving
+/// is the delegation program's. Nothing owed, or a ledger that cannot be paid, closes the crank
+/// and what is owed stays owed. Otherwise it puts the
 /// paying step in its own place (`pays`), which settles it and closes the crank.
-/// To look — accounts: [house (w), spin, player_ledger, its delegation record, the house ledger's
-///            delegation record, instructions, crank (w), ephemeral_vault (w), magic_program, hydra]
+/// To look — accounts: [house (w), spin, player_ledger, instructions, crank (w),
+///            ephemeral_vault (w), magic_program, hydra]
 /// To pay — accounts: [house (w), house_ledger (w), spin (w), player_ledger (w), vault_program,
 ///            analytics (w), instructions, crank (w), ephemeral_vault (w), magic_program, hydra]
 #[derive(BorshDeserialize, BorshSerialize)]
@@ -35,10 +35,10 @@ impl PayReferral {
         let fire = Fire { instructions: &tail[0], crank: &tail[1], vault: &tail[2], magic_program: &tail[3] };
 
         if !self.pays {
-            let [spin_account, _ledger, record, house_record] = own else { return Err(ProgramError::NotEnoughAccountKeys) };
+            let [spin_account, ledger] = own else { return Err(ProgramError::NotEnoughAccountKeys) };
             fire.require(&HOUSE, &referral::pay_seed(&crate::ID, spin_account.address()))?;
             let owed = is_spin(spin_account) && Spin::referral(spin_account).is_some_and(|section| section.owed > 0);
-            if !owed || !same_rollup(record, house_record) {
+            if !owed || !ledger.owned_by(&VAULT_PROGRAM) {
                 return fire.close(house, HOUSE_SEEDS);
             }
             let user = Pubkey::new_from_array(Spin::load(spin_account)?.user);
