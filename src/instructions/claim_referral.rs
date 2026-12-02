@@ -8,7 +8,7 @@ use crate::utils::accounts::{require, require_magic_context};
 
 /// Asks the house to pay a referrer what they are owed: schedules its `PayReferral`, which settles
 /// it into the referrer's ledger. Names no ledger, so anyone may send it; the money only ever goes
-/// to the spin's own player. The payout's marker is written on the spin.
+/// to the spin's own player.
 /// Accounts: [claimer (signer), user, house, spin, magic_context, magic_program]
 #[derive(BorshDeserialize, BorshSerialize)]
 pub struct ClaimReferral;
@@ -39,7 +39,7 @@ impl ClaimReferral {
         }
         referral::schedule_pay(
             program_id, house, HOUSE_SEEDS, magic_context, magic_program,
-            spin_account, Spin::REFER_PAY_MARK, user.address(), &ANALYTICS, crate::RouletteInstruction::PAY_REFERRAL,
+            spin_account.address(), user.address(), &ANALYTICS, crate::RouletteInstruction::PAY_REFERRAL,
         )
     }
 }

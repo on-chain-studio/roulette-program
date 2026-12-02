@@ -106,16 +106,14 @@ impl Spin {
     pub const QUESTS_AT: usize = Self::REFERRAL_AT + referral::SIZE;
 
     /// Where the markers sit, one slot per step the house schedules for a spin: its payout, the
-    /// link of its player to a referrer, the credit of a stake's cut, and the payout of what its
-    /// player has earned as a referrer.
+    /// link of its player to a referrer and the credit of a stake's cut.
     pub const MARKERS_AT: usize = Self::QUESTS_AT + quests::SIZE;
     pub const PAY_MARK: usize = Self::MARKERS_AT;
     pub const LINK_MARK: usize = Self::PAY_MARK + marker::SIZE;
     pub const CREDIT_MARK: usize = Self::LINK_MARK + marker::SIZE;
-    pub const REFER_PAY_MARK: usize = Self::CREDIT_MARK + marker::SIZE;
 
     /// The size of every spin account.
-    pub const ACCOUNT_SIZE: usize = Self::REFER_PAY_MARK + marker::SIZE + observe::SIZE;
+    pub const ACCOUNT_SIZE: usize = Self::CREDIT_MARK + marker::SIZE + observe::SIZE;
 
     /// A spin from before the quests and the markers, grown to the size a spin has: both sections
     /// read as nothing when zero, and the trailer, which moved, is the bet's to write.

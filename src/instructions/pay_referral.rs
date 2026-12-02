@@ -7,9 +7,10 @@ use crate::state::analytics::Analytics;
 use crate::state::spin::Spin;
 use crate::utils::accounts::{require, require_player};
 
-/// The house paying a referrer what they are owed. Nobody signs it: the referrer's spin holds the
-/// marker of the payout a claim scheduled (`Spin::REFER_PAY_MARK`), and one that is not it does
-/// nothing. Nothing owed by the time it fires is nothing to do.
+/// The house paying a referrer what they are owed, fired by the task a claim schedules. Nobody
+/// signs it and it carries no marker: it only pays the spin's own player what the spin says they
+/// are owed, once, which anyone may ask for with a claim. Nothing owed by the time it fires is
+/// nothing to do.
 /// Accounts: [house, house_ledger, spin, player_ledger, vault_program, analytics]
 #[derive(BorshDeserialize, BorshSerialize)]
 pub struct PayReferral;
@@ -32,11 +33,6 @@ impl PayReferral {
         let Some(mut section) = Spin::referral(spin_account) else { return Ok(()) };
         let user = Pubkey::new_from_array(Spin::load(spin_account)?.user);
         require_player(&user, spin_account, player_ledger)?;
-        if !referral::pay_scheduled(
-            &crate::ID, &HOUSE, spin_account, &user, &ANALYTICS, crate::RouletteInstruction::PAY_REFERRAL, Spin::REFER_PAY_MARK,
-        )? {
-            return Ok(());
-        }
         let owed = referral::take_owed(&mut section, Analytics::referrals(analytics_account));
         if owed == 0 {
             return Ok(());

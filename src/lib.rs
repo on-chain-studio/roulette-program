@@ -769,7 +769,7 @@ impl Roulette {
         claimer: &Signer<'a>,
         user: &Account<'a>,
         house: &mut Account<'a>,
-        spin: &mut Account<'a>,
+        spin: &Account<'a>,
         magic_context: &mut Account<'a>,
         magic_program: &Account<'a>,
     ) -> Result<()> {
