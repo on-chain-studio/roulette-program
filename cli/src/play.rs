@@ -80,31 +80,30 @@ impl Round<'_, '_> {
         ))?;
         // The spin's permission rides along: the settle callback makes the spin private to the
         // wallet the moment it carries a layout. So do the table's wheel, its private list of the
-        // round's spins and that list's permission, which the table's first bet makes. No floor
-        // station follows them: this player is not seated, so the bet clears any observer an
-        // earlier one left.
+        // round's spins and that list's permission, which the table's first bet makes.
         let resolve = built(generated::Roulette::resolve_bet_instruction(
             self.player.receipt(), vault::authority(), config(), house(), spin_of(&user), EPHEMERAL_VAULT, MAGIC_PROGRAM,
             analytics(), permission::address(&spin_of(&user)), PERMISSION_PROGRAM, table_of(table), bettors_of(table),
             permission::address(&bettors_of(table)), MAGIC_CONTEXT, [],
-            ResolveBet { human: user, table_id: table, consenter: session, bets, referrer: self.referrer() },
+            ResolveBet { human: user, table_id: table, bets, referrer: self.referrer() },
         ))?;
         self.player.play(&self.at, &[request, self.player.settle::<Roulette>(resolve)]).await?;
         Ok(())
     }
 
-    /// The browser's bet: sit (refreshing the session key's seat), then "my layout for this round
+    /// The browser's bet: sit (refreshing the wallet's seat), then "my layout for this round
     /// is `bets`" as `version`, its settle naming the seated list so the bet keeps the seat.
     async fn set_layout(&self, table: u64, bets: Vec<PlaceBet>, version: u64) -> Result<()> {
         let (user, session) = (self.user(), self.player.session.pubkey());
         let join = built(generated::Roulette::join_table_instruction(
-            session, config(), house(), table_of(table), bettors_of(table), permission::address(&bettors_of(table)),
+            session, user, casino_core::vault::session_store(&user), config(), house(), table_of(table), bettors_of(table),
+            permission::address(&bettors_of(table)),
             crate::seated_of(table), permission::address(&crate::seated_of(table)), EPHEMERAL_VAULT, MAGIC_PROGRAM,
             PERMISSION_PROGRAM, MAGIC_CONTEXT, JoinTable { table_id: table },
         ))?;
         let request = built(generated::Roulette::set_layout_instruction(
             session, user, config(), house(), self.player.receipt(), EPHEMERAL_VAULT, MAGIC_PROGRAM, VAULT_PROGRAM,
-            Treasury::house::<Roulette>().ledger, MAGIC_CONTEXT, spin_of(&user), table_of(table),
+            Treasury::house::<Roulette>().ledger, MAGIC_CONTEXT, spin_of(&user), table_of(table), casino_core::vault::session_store(&user),
             SetLayout { table_id: table, version, bets: bets.clone(), referrer: self.referrer() },
         ))?;
         let seated = solarium_client::wire::AccountMeta::new(crate::seated_of(table), false);
@@ -112,7 +111,7 @@ impl Round<'_, '_> {
             self.player.receipt(), vault::authority(), config(), house(), spin_of(&user), EPHEMERAL_VAULT, MAGIC_PROGRAM,
             analytics(), permission::address(&spin_of(&user)), PERMISSION_PROGRAM, table_of(table), bettors_of(table),
             permission::address(&bettors_of(table)), MAGIC_CONTEXT, [seated],
-            ResolveSetLayout { human: user, table_id: table, consenter: session, version, down: 0, bets, referrer: self.referrer() },
+            ResolveSetLayout { human: user, table_id: table, version, down: 0, bets, referrer: self.referrer() },
         ))?;
         self.player.play(&self.at, &[join, request, self.player.settle::<Roulette>(resolve)]).await?;
         Ok(())

@@ -76,9 +76,10 @@ amounts also overflow. What the cleanup removed is tolerance:
 Each was checked on devnet at the deploy: the analytics account is full size, both tables' lists
 name the vault and the floor, and a referred bet linked, credited and paid on the TEE.
 
-The casino floor's surface was checked line by line and matches: `RequestBet` and its settle with
-the station, `SeatPlayer`, `UnseatPlayer`, `RefreshPlayer`, the table's first 120 bytes, the
-spin's trailer, the publish task, and the keys the floor copies.
+The game has no floor surface since 2026-12-02: no station on a settle, no publish scheduled, no
+floor-only seating (`SeatPlayer`, `UnseatPlayer`, `RefreshPlayer` retired), and no session key
+kept on a spin or a seat. The floor reads the table and the spin's trailer, and its players use the
+game's own instructions.
 
 ## Known and kept
 
@@ -86,9 +87,6 @@ spin's trailer, the publish task, and the keys the floor copies.
   fire or the oracle's answer never comes, the table stays as it is, and the stakes in that round
   with it, until the admin closes each spin. There is no evidence it happens; a round in the air
   is not re-asked, and nobody ticks by hand.
-- **A watched spin costs the round's callback a publish** (about 12,000 CU), so nine or more
-  watched spins pass 200,000 (251,194 at twelve, under Mollusk). A spin is watched when its bet's
-  settle names a floor account. It is to become one publish per round, on the floor's side.
 - **A collect that names no Magic context credits no referrer**, and anyone may send a collect. The
   app names it; a client that does not gains nothing by it.
 - **Bettors and seats can be filled for free.** Twelve wallets betting and taking their bets off,

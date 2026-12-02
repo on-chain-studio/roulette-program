@@ -6,7 +6,7 @@
 use casino_core::chain::*;
 use casino_core::ids::{VAULT_PROGRAM, VRF_PROGRAM};
 use casino_core::magicblock::{create_ephemeral_account, resize_ephemeral_account, MAGIC_CONTEXT_ID, MAGIC_PROGRAM_ID, MEMBER_READ};
-use casino_core::{marker, observe, pda, permission, task, vault, vrf, CoreError};
+use casino_core::{marker, pda, permission, task, vault, vrf, CoreError};
 
 use crate::constants::{
     list_members, ANALYTICS, HOUSE, HOUSE_LEDGER, HOUSE_SEEDS, IDENTITY, ORACLE_QUEUE, SLOT_HASHES, SYSTEM_PROGRAM,
@@ -211,20 +211,6 @@ pub fn round_terms(config: &AccountInfo, table: &AccountInfo, table_id: u64, rou
 
 // ── the round's ball ───────────────────────────────────────────────────────────────────────────
 
-/// A VRF request is signed by the house and the program's identity, so it may only go to
-/// MagicBlock's VRF program, on the oracle queue every round names, with the real sysvar and
-/// system program: any other program named there would act with the house's signature.
-pub fn require_vrf(oracle_queue: &AccountInfo, slot_hashes: &AccountInfo, system_program: &AccountInfo, vrf_program: &AccountInfo) -> ProgramResult {
-    if *vrf_program.address() != VRF_PROGRAM
-        || *oracle_queue.address() != ORACLE_QUEUE
-        || *slot_hashes.address() != SLOT_HASHES
-        || *system_program.address() != SYSTEM_PROGRAM
-    {
-        return Err(ProgramError::IncorrectProgramId);
-    }
-    Ok(())
-}
-
 /// The input a round's request is made with: the table's address with the round folded in, so no
 /// two rounds ask with the same one.
 pub fn caller_seed(table: &Pubkey, round: u64) -> [u8; 32] {
@@ -237,13 +223,15 @@ pub fn caller_seed(table: &Pubkey, round: u64) -> [u8; 32] {
 
 /// The accounts the round's VRF callback is called with, after the identity that signs it: the
 /// table, then the house, the Magic context and the Magic program (so the callback can schedule
-/// each spin's payout and the floor's publish of each watched spin), then every spin in the round,
-/// then the bettors' list, where a late answer writes the marker of the round's task as it moves it.
+/// each spin's payout), then every spin in the round, then the bettors' list, where a late answer
+/// writes the marker of the round's task as it moves it.
 pub fn callback_metas(table: &Pubkey, spins: &[[u8; 32]], bettors: &Pubkey) -> Vec<vrf::SerializableAccountMeta> {
     let writable = |pubkey| vrf::SerializableAccountMeta { pubkey, is_signer: false, is_writable: true };
     let mut metas = Vec::with_capacity(5 + spins.len());
     metas.push(writable(*table));
-    metas.extend(observe::callback_metas(&HOUSE));
+    metas.push(writable(HOUSE));
+    metas.push(writable(MAGIC_CONTEXT_ID));
+    metas.push(vrf::SerializableAccountMeta { pubkey: MAGIC_PROGRAM_ID, is_signer: false, is_writable: false });
     metas.extend(spins.iter().map(|k| writable(Pubkey::new_from_array(*k))));
     metas.push(writable(*bettors));
     metas

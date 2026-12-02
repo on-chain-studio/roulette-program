@@ -5,7 +5,7 @@ use casino_core::magicblock::EPHEMERAL_VAULT_ID;
 use crate::constants::{CONFIG, HOUSE};
 use crate::state::table::{Bettors, Seated, Table};
 use crate::state::Config;
-use crate::utils::accounts::{require, require_magic_context};
+use crate::utils::accounts::{require, require_acts_for, require_magic_context};
 use crate::utils::round;
 
 /// A player sits down at a table, or says they are still there. The wheel rolls while anyone is
@@ -14,10 +14,10 @@ use crate::utils::round;
 /// player, so the client sends it with each bet; a player who neither sits again nor bets for
 /// `SEATED_IDLE_SECS` is taken to have left. Makes the table's accounts on its first use.
 ///
-/// The player is whoever signs — a session key or a wallet. Anyone may sit; what it costs the
-/// house is the wheel turning, which is free on the rollup, and the table holds at most
-/// `MAX_SEATED`.
-/// Accounts: [player (signer), [`Wheel`]'s]
+/// The player is the wallet `user`, the one their bets refresh; the signer is that wallet or a key
+/// its session store allows here. Anyone may sit; what it costs the house is the wheel turning,
+/// which is free on the rollup, and the table holds at most `MAX_SEATED`.
+/// Accounts: [signer, user, session_store, [`Wheel`]'s]
 #[derive(BorshDeserialize, BorshSerialize)]
 pub struct JoinTable {
     pub table_id: u64,
@@ -25,16 +25,14 @@ pub struct JoinTable {
 
 impl JoinTable {
     #[inline(always)]
-    pub fn process(&self, player: &AccountInfo, wheel: &Wheel) -> ProgramResult {
-        if !player.is_signer() {
-            return Err(ProgramError::MissingRequiredSignature);
-        }
-        wheel.seat(self.table_id, &player.address().to_bytes())
+    pub fn process(&self, signer: &AccountInfo, user: &AccountInfo, session_store: &AccountInfo, wheel: &Wheel) -> ProgramResult {
+        require_acts_for(signer, user, session_store)?;
+        wheel.seat(self.table_id, &user.address().to_bytes())
     }
 }
 
-/// The accounts a player is seated over: `JoinTable`'s after the player, and the floor's
-/// `SeatPlayer`'s after its house.
+/// The accounts a player is seated over: `JoinTable`'s after the signer, the player and their
+/// session store.
 /// Accounts: [config, house (w), table (w), bettors (w), bettors_permission (w), seated (w),
 ///            seated_permission (w), ephemeral_vault (w), magic_program, permission_program,
 ///            magic_context (w)]

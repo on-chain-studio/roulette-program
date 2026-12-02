@@ -1,10 +1,12 @@
 use borsh::{BorshDeserialize, BorshSerialize};
 use casino_core::chain::*;
+use casino_core::magicblock::MAGIC_PROGRAM_ID;
 use casino_core::{observe, pda, vrf, CoreError};
 
-use crate::constants::{HOUSE, HOUSE_SEEDS, RESULT_SECS, SPIN_SECS};
+use crate::constants::{HOUSE, RESULT_SECS, SPIN_SECS};
 use crate::state::spin::{Spin, SpinStatus};
 use crate::state::table::{Bettors, Phase, Table};
+use crate::utils::accounts::{require, require_magic_context};
 use crate::utils::payout::payout;
 use crate::utils::round;
 
@@ -12,7 +14,7 @@ use crate::utils::round;
 /// scoped to this program. The ball lands on the table — its number, its seed, the history — and
 /// on every spin in the round, each priced as its payout will price it; then the house schedules
 /// each spin's payout (`PaySpin`, one fire landing when the ball has rolled its `SPIN_SECS` from
-/// the betting's close) and the floor's publish of each spin a station watches. An answer late
+/// the betting's close). An answer late
 /// enough to push the result's end past the one the closing tick scheduled moves that task to the
 /// new end, so the wheel rolls on from it.
 ///
@@ -37,13 +39,14 @@ impl CallbackRound {
             return Err(ProgramError::MissingRequiredSignature);
         }
         // The tick that asked named the house, the Magic context and the Magic program first: the
-        // house signs for the payouts and the publishes, so it has to be the house. The round's
-        // spins follow, then the table's list of them.
-        if !observe::can_publish(&HOUSE, rest) {
-            return Err(CoreError::InvalidPDA.into());
-        }
-        let (magic, rest) = rest.split_at(3);
-        let (house, magic_context, magic_program) = (&magic[0], &magic[1], &magic[2]);
+        // house signs for the payouts, so it has to be the house. The round's spins follow, then
+        // the table's list of them.
+        let [house, magic_context, magic_program, rest @ ..] = rest else {
+            return Err(ProgramError::NotEnoughAccountKeys);
+        };
+        require(house, &HOUSE)?;
+        require_magic_context(magic_context)?;
+        require(magic_program, &MAGIC_PROGRAM_ID)?;
         let Some((bettors_account, spins)) = rest.split_last() else {
             return Err(ProgramError::NotEnoughAccountKeys);
         };
@@ -76,8 +79,7 @@ impl CallbackRound {
         Ok(())
     }
 
-    /// The ball, on one spin of the round: its result, its payout's task, and its publish if a
-    /// station watches it. A spin that is not this round's, waiting at this table, is left as it
+    /// The ball, on one spin of the round: its result and its payout's task. A spin that is not this round's, waiting at this table, is left as it
     /// is — only a bet's settle writes a spin, at its player's address, so that needs no search.
     #[inline(always)]
     #[allow(clippy::too_many_arguments)]
@@ -116,13 +118,6 @@ impl CallbackRound {
         trailer.round = t.round;
         trailer.result = Spin::shown(&self.randomness, number);
         trailer.paid = paid;
-        trailer.write(spin_account)?;
-
-        if trailer.observer == [0; 32] {
-            return Ok(());
-        }
-        observe::schedule_publish(
-            &crate::ID, house, HOUSE_SEEDS, magic_context, magic_program, spin_account, &trailer.observer, &user.to_bytes(),
-        )
+        trailer.write(spin_account)
     }
 }

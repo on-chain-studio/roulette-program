@@ -260,11 +260,10 @@ impl Bettors {
 }
 
 /// `["seated", id]` — who is at the table, private like the bettors' list since each key is a
-/// player's. The wheel rolls while anyone is listed: `JoinTable` or the floor's `SeatPlayer` lists
-/// a player, or refreshes them, and so do the floor's `RefreshPlayer` and a bet whose settle names
-/// the list; `LeaveTable` or the floor's `UnseatPlayer` takes them off, and a player who has done
-/// none of these for [`SEATED_IDLE_SECS`] is not counted. Made by the table's first `JoinTable` or
-/// `SeatPlayer`, and kept.
+/// player's. The wheel rolls while anyone is listed: `JoinTable` lists a player, or refreshes
+/// them, and so does a bet whose settle names the list; `LeaveTable` takes them off, and a player
+/// who has done none of these for [`SEATED_IDLE_SECS`] is not counted. Made by the table's first
+/// `JoinTable`, and kept.
 #[repr(C)]
 #[derive(Pod, Zeroable, Clone, Copy, PartialEq, Debug)]
 pub struct Seated {
@@ -272,8 +271,8 @@ pub struct Seated {
     pub version:       u64,
     pub id:            u64,
     pub count:         u64,
-    /// The keys that joined: the wallet the floor seated, or the session key or wallet that signed
-    /// `JoinTable`.
+    /// The wallets that joined. Never a session key: whoever signs `JoinTable` is checked against
+    /// the wallet's session store, and the wallet is what is listed.
     pub players:       [[u8; 32]; MAX_SEATED],
     /// Unix seconds each last joined or refreshed.
     pub seen:          [i64; MAX_SEATED],

@@ -56,7 +56,6 @@ impl Tick {
         require(house, &HOUSE)?;
         require(identity, &IDENTITY)?;
         require_magic_context(magic_context)?;
-        round::require_vrf(oracle_queue, slot_hashes, system_program, vrf_program)?;
 
         let t = Table::load_mut(table_account)?;
         let id = Table::seeds(t.id);

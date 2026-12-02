@@ -62,9 +62,6 @@ pub mod instructions {
     pub mod leave_table;
     pub mod set_layout;
     pub mod pay_spin;
-    pub mod seat_player;
-    pub mod unseat_player;
-    pub mod refresh_player;
     pub mod credit_referral;
     pub mod link_referral;
     pub mod claim_referral;
@@ -369,10 +366,9 @@ impl Roulette {
         )?)
     }
 
-    /// The vault's settle callback for a stake: the layout joins the table's round. A player at a
-    /// casino floor station names the station after the named accounts, and a player seated at the
-    /// table names its seated list after that, which the bet refreshes them on; `rest` is those, or
-    /// either, or nothing.
+    /// The vault's settle callback for a stake: the layout joins the table's round. A player seated
+    /// at the table names its seated list after the named accounts, which the bet refreshes them
+    /// on; `rest` is that, or nothing.
     #[instruction(discriminator = 17)]
     pub fn resolve_bet<'a>(
         &self,
@@ -544,11 +540,15 @@ impl Roulette {
     }
 
     /// A player sits down at a table, or says they are still there: the wheel rolls while anyone
-    /// is seated, and the first to sit at a still wheel starts it.
+    /// is seated, and the first to sit at a still wheel starts it. Seats the wallet `user`; the
+    /// signer is the wallet, or a key its session store allows here.
     #[instruction(discriminator = 27)]
+    #[allow(clippy::too_many_arguments)]
     pub fn join_table<'a>(
         &self,
-        player: &Signer<'a>,
+        signer: &Signer<'a>,
+        user: &Account<'a>,
+        session_store: &Account<'a>,
         config: &Account<'a>,
         house: &mut Account<'a>,
         table: &mut Account<'a>,
@@ -563,7 +563,7 @@ impl Roulette {
         args: join_table::JoinTable,
     ) -> Result<()> {
         Ok(args.process(
-            player.info.as_view(),
+            signer.info.as_view(), user.info.as_view(), session_store.info.as_view(),
             &Wheel {
                 config_account: config.info.as_view(), house: house.info.as_view(), table_account: table.info.as_view(),
                 bettors_account: bettors.info.as_view(), bettors_permission: bettors_permission.info.as_view(),
@@ -578,11 +578,13 @@ impl Roulette {
     #[instruction(discriminator = 28)]
     pub fn leave_table<'a>(
         &self,
-        player: &Signer<'a>,
+        signer: &Signer<'a>,
+        user: &Account<'a>,
+        session_store: &Account<'a>,
         seated: &mut Account<'a>,
         args: leave_table::LeaveTable,
     ) -> Result<()> {
-        Ok(args.process(player.info.as_view(), seated.info.as_view())?)
+        Ok(args.process(signer.info.as_view(), user.info.as_view(), session_store.info.as_view(), seated.info.as_view())?)
     }
 
     /// The house paying a landed spin by itself, fired by the task the ball's callback schedules.
@@ -607,64 +609,10 @@ impl Roulette {
         )?)
     }
 
-    /// The casino floor seats a player's wallet at a table, signing with its house: `join_table`
-    /// for the wallet it names. The first to sit at a still wheel starts it.
-    #[instruction(discriminator = 32)]
-    pub fn seat_player<'a>(
-        &self,
-        floor_house: &Signer<'a>,
-        config: &Account<'a>,
-        house: &mut Account<'a>,
-        table: &mut Account<'a>,
-        bettors: &mut Account<'a>,
-        bettors_permission: &mut Account<'a>,
-        seated: &mut Account<'a>,
-        seated_permission: &mut Account<'a>,
-        ephemeral_vault: &mut Account<'a>,
-        magic_program: &Account<'a>,
-        permission_program: &Account<'a>,
-        magic_context: &mut Account<'a>,
-        args: seat_player::SeatPlayer,
-    ) -> Result<()> {
-        Ok(args.process(
-            floor_house.info.as_view(),
-            &Wheel {
-                config_account: config.info.as_view(), house: house.info.as_view(), table_account: table.info.as_view(),
-                bettors_account: bettors.info.as_view(), bettors_permission: bettors_permission.info.as_view(),
-                seated_account: seated.info.as_view(), seated_permission: seated_permission.info.as_view(),
-                ephemeral_vault: ephemeral_vault.info.as_view(), magic_program: magic_program.info.as_view(),
-                permission_program: permission_program.info.as_view(), magic_context: magic_context.info.as_view(),
-            },
-        )?)
-    }
-
-    /// The casino floor takes a player's wallet off a table, when they leave the station or are
-    /// booted from it, signing with its house. Not seated is nothing to do.
-    #[instruction(discriminator = 33)]
-    pub fn unseat_player<'a>(
-        &self,
-        floor_house: &Signer<'a>,
-        seated: &mut Account<'a>,
-        args: unseat_player::UnseatPlayer,
-    ) -> Result<()> {
-        Ok(args.process(floor_house.info.as_view(), seated.info.as_view())?)
-    }
-
-    /// The casino floor keeps a seated player's wallet from going idle, each window they bet in,
-    /// signing with its house. Not seated is nothing to do; it seats nobody.
-    #[instruction(discriminator = 34)]
-    pub fn refresh_player<'a>(
-        &self,
-        floor_house: &Signer<'a>,
-        seated: &mut Account<'a>,
-        args: refresh_player::RefreshPlayer,
-    ) -> Result<()> {
-        Ok(args.process(floor_house.info.as_view(), seated.info.as_view())?)
-    }
-
     /// "My layout for this round is `bets`": one receipt for the difference from what is down
     /// (either way, or none), settled by `resolve_set_layout`. `version` orders a player's layouts
-    /// in a round. Accounts: `request_bet`'s, then the spin and the table (read).
+    /// in a round. Accounts: `request_bet`'s, then the spin and the table (read), then the player's
+    /// session store at the vault.
     #[instruction(discriminator = 35)]
     #[allow(clippy::too_many_arguments)]
     pub fn set_layout<'a>(
@@ -681,6 +629,7 @@ impl Roulette {
         magic_context: &mut Account<'a>,
         spin: &Account<'a>,
         table: &Account<'a>,
+        session_store: &Account<'a>,
         args: set_layout::SetLayout,
     ) -> Result<()> {
         Ok(args.process(
@@ -690,7 +639,7 @@ impl Roulette {
                 magic_program: magic_program.info.as_view(), vault_program: vault_program.info.as_view(),
                 house_ledger: house_ledger.info.as_view(), magic_context: magic_context.info.as_view(),
             },
-            config.info.as_view(), spin.info.as_view(), table.info.as_view(),
+            config.info.as_view(), spin.info.as_view(), table.info.as_view(), session_store.info.as_view(),
         )?)
     }
 

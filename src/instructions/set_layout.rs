@@ -8,7 +8,7 @@ use crate::error::GameError;
 use crate::instructions::resolve_bet::{place, Felt, Placer, Placing};
 use crate::state::spin::{Spin, SpinStatus};
 use crate::state::table::Table;
-use crate::utils::accounts::require;
+use crate::utils::accounts::{require, require_acts_for};
 use crate::utils::layout::{self, PlaceBet};
 use crate::utils::receipt::{self, Request};
 use crate::utils::round;
@@ -23,10 +23,12 @@ use crate::utils::round;
 ///
 /// Reads the spin (it may not exist) for what is down: this table's open round's bet. A collected
 /// spin, or none, is nothing down; a bet still waiting for another round's ball is refused. Signed
-/// by the player's wallet or session key; a layout that moves nothing from the player is the
-/// player's, or the key that placed the bet, to make.
+/// by the player's wallet or a session key. A layout that takes from the player has the vault
+/// prove the signer may act for them; one that moves nothing from the player has no such proof,
+/// so the signer is checked here against the wallet's session store.
 /// Accounts: [wallet (signer, consents), user, config, house, receipt, ephemeral_vault,
-///            magic_program, vault_program, house_ledger, magic_context, spin, table]
+///            magic_program, vault_program, house_ledger, magic_context, spin, table,
+///            session_store]
 #[derive(BorshDeserialize, BorshSerialize)]
 pub struct SetLayout {
     pub table_id: u64,
@@ -37,10 +39,9 @@ pub struct SetLayout {
 }
 
 /// What `ResolveSetLayout` is called back with after the `human` the vault puts first.
-pub fn callback_args(table_id: u64, consenter: &Pubkey, version: u64, down: u64, bets: &[PlaceBet], referrer: &Referrer) -> Result<Vec<u8>, ProgramError> {
-    let mut args = Vec::with_capacity(8 + 32 + 8 + 8 + 4 + bets.len() * 11 + 32);
+pub fn callback_args(table_id: u64, version: u64, down: u64, bets: &[PlaceBet], referrer: &Referrer) -> Result<Vec<u8>, ProgramError> {
+    let mut args = Vec::with_capacity(8 + 8 + 8 + 4 + bets.len() * 11 + 32);
     args.extend_from_slice(&table_id.to_le_bytes());
-    args.extend_from_slice(consenter.as_ref());
     args.extend_from_slice(&version.to_le_bytes());
     args.extend_from_slice(&down.to_le_bytes());
     bets.serialize(&mut args).map_err(|_| ProgramError::InvalidInstructionData)?;
@@ -50,9 +51,16 @@ pub fn callback_args(table_id: u64, consenter: &Pubkey, version: u64, down: u64,
 
 impl SetLayout {
     #[inline(always)]
-    pub fn process(&self, request: &Request, config_account: &AccountInfo, spin_account: &AccountInfo, table_account: &AccountInfo) -> ProgramResult {
+    pub fn process(
+        &self,
+        request: &Request,
+        config_account: &AccountInfo,
+        spin_account: &AccountInfo,
+        table_account: &AccountInfo,
+        session_store: &AccountInfo,
+    ) -> ProgramResult {
         let program_id = &crate::ID;
-        let (wallet, user) = (request.wallet.address(), request.user.address());
+        let user = request.user.address();
         request.check()?;
         require(config_account, &CONFIG)?;
         pda::validate(program_id, spin_account, &[b"spin", user.as_ref()])?;
@@ -78,10 +86,10 @@ impl SetLayout {
                 if self.version <= Spin::layout_version(spin_account)? as u64 {
                     return Err(GameError::StaleLayout.into());
                 }
-                // Less on the felt moves nothing from the player, so the vault proves no consent.
-                let key = wallet.to_bytes();
-                if stake <= s.stake && key != s.user && key != s.consenter {
-                    return Err(CoreError::Unauthorized.into());
+                // Less on the felt, or the same rearranged, moves nothing from the player, so the
+                // vault proves no consent: the signer must be one who may act for the wallet.
+                if stake <= s.stake {
+                    require_acts_for(request.wallet, request.user, session_store)?;
                 }
                 down = s.stake;
             } else if s.status != SpinStatus::Collected as u64 {
@@ -97,7 +105,7 @@ impl SetLayout {
             core::cmp::Ordering::Less => vec![receipt::to_player(&terms.mint, down - stake)],
             core::cmp::Ordering::Equal => vec![],
         };
-        let args = callback_args(self.table_id, wallet, self.version, down, &self.bets, &self.referrer)?;
+        let args = callback_args(self.table_id, self.version, down, &self.bets, &self.referrer)?;
         request.open(crate::RouletteInstruction::RESOLVE_SET_LAYOUT, &args, &movements)
     }
 }
@@ -113,8 +121,6 @@ impl SetLayout {
 pub struct ResolveSetLayout {
     pub human:     Pubkey,
     pub table_id:  u64,
-    /// The key that signed the request; the vault proved it may act for `human` if the player paid.
-    pub consenter: Pubkey,
     pub version:   u64,
     /// The stake the request saw down this round, which the receipt's difference is from.
     pub down:      u64,
@@ -127,7 +133,7 @@ impl ResolveSetLayout {
     #[inline(always)]
     pub fn process(&self, felt: &Felt) -> ProgramResult {
         place(
-            &Placer { human: self.human, table_id: self.table_id, consenter: self.consenter, referrer: self.referrer.0 },
+            &Placer { human: self.human, table_id: self.table_id, referrer: self.referrer.0 },
             Placing::Set { bets: &self.bets, version: self.version, down: self.down },
             felt,
         )

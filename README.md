@@ -84,7 +84,7 @@ was paid for. A settle that fails unwinds the money with it.
 `place`):
 
 - `RequestBet` (16) adds chips: a receipt for exactly those chips. Its settle writes them as a new
-  layout, or adds them to this round's layout if one is down. The casino floor bets with this.
+  layout, or adds them to this round's layout if one is down.
 - `SetLayout` (35) is "my layout for this round is X", whole: one receipt for the difference from
   what is down — either way, or nothing. A smaller layout returns the difference; an empty one
   takes the bet off the round, its stake back. `version` orders a player's layouts in a round. The
@@ -95,8 +95,13 @@ its twelve players (`TableFull` 16); a layout past the table's limits (`BetOutOf
 `PayoutTooLarge` 14, `InvalidBet` 12); a layout no newer than the spin's (`StaleLayout` 18); a bet
 that changed between a `SetLayout`'s request and its settle (`LayoutMoved` 19 — the wallet's and
 the session key's receipts can settle in one transaction); a `RequestBet` in a mint other than the
-round's (`InvalidTable` 4). A layout that takes nothing from the player is the player's, or the
-key that placed the bet, to make.
+round's (`InvalidTable` 4).
+
+**Who may act.** Everything is kept by wallet; no session key is stored anywhere. A request that
+takes from the player has the vault prove the signer against the wallet's session store. One that
+takes nothing — a smaller or rearranged layout, sitting, leaving — names the wallet and its session
+store (`["session", wallet]` at the vault), and the signer must be the wallet or a key the store
+allows this program now (`casino_core::session`), or `Unauthorized` 2.
 
 A spin is reused: the bet before must be collected, or be this round's bet. Its generation counts
 one per round bet in.
@@ -127,8 +132,8 @@ VRF request is signed by the house, so its accounts are pinned: MagicBlock's VRF
 rollup's oracle queue, the slot hashes and the system program, or `IncorrectProgramId`. The Magic
 context is pinned the same way wherever an instruction is handed one.
 
-**Sitting.** `JoinTable` (27) seats whoever signs, or refreshes them; `LeaveTable` (28) takes them
-off. A player who neither sits again nor bets for 240 seconds is taken to have left. A bet whose
+**Sitting.** `JoinTable` (27) seats the wallet it names, or refreshes it; `LeaveTable` (28) takes
+it off. Both: `[signer, user, session_store, …]`. A player who neither sits again nor bets for 240 seconds is taken to have left. A bet whose
 settle names the seated list refreshes its player's seat.
 
 ## Referrals
@@ -154,16 +159,12 @@ layout; the next one brings it.
 
 ## The casino floor
 
-The floor (`private-casino-program`) plays roulette for a seated player and shows what happens:
-
-- It bets with `RequestBet`. The settle names the player's station after its accounts, which
-  becomes the spin's observer for that bet.
-- It seats, unseats and refreshes the player's wallet with `SeatPlayer`, `UnseatPlayer` and
-  `RefreshPlayer` (32–34), signed by its house.
-- It reads the table's first 120 bytes (round at 24, deadline at 32, phase at 48, close time at
-  52) and the spin's trailer, `casino_core::observe::Observable`: status, round, table, stake,
-  what it paid, where the chips sit, and the ball.
-- When the ball lands on a watched spin, the house schedules the floor's publish.
+The game knows nothing of the floor: it names no station, schedules nothing there and has no
+instruction only the floor may send. The floor (`private-casino-program`) wraps the game. It reads
+the table's first 120 bytes (round at 24, deadline at 32, phase at 48, close time at 52) and the
+spin's trailer, `casino_core::observe::Observable`: status, round, table, stake, what it paid,
+where the chips sit, and the ball. A floor player sits, bets and leaves with the game's own
+instructions.
 
 ## The wire
 
@@ -185,7 +186,7 @@ Little-endian u64 discriminators, append-only and never reused; `tests/layout.rs
 | 26 | `callback_round` `{ randomness, round }` — the VRF's answer |
 | 27, 28 | `join_table`, `leave_table` |
 | 31 | `pay_spin` — the house's task only |
-| 32, 33, 34 | `seat_player`, `unseat_player`, `refresh_player` — the casino floor's house |
+| 32, 33, 34 | retired (the floor's seating); never reuse |
 | 35, 36 | `set_layout`, `resolve_set_layout` |
 | 37, 38, 40 | `credit_referral`, `link_referral`, `pay_referral` — the house's tasks only |
 | 39 | `claim_referral` — anyone; pays the spin's own player |
@@ -211,16 +212,11 @@ Compute, under Mollusk (its CPI stand-ins charge 150 CU each, so real figures ar
 
 | | CU |
 | --- | --- |
-| `callback_round`, 12 spins of 16 bets, unwatched | 106,762 |
-| `callback_round`, 12 spins of 16 bets, each watched | 251,194 |
-| `callback_round`, one spin, watched | 22,978 |
+| `callback_round`, 12 spins of 16 bets | 106,762 |
 | `tick`, closing a round of 12 | 17,601 |
 | `tick`, rolling on | 13,217 |
-| `seat_player`, a rolling wheel | 21,415 |
 | `join_table`, a new table | 33,665 |
 
-A watched spin costs the round's callback about 12,000 CU for the floor's publish, so nine or more
-watched spins pass 200,000. The publish is to become one per round, on the floor's side.
 
 ### Deploying
 

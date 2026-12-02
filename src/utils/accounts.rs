@@ -2,9 +2,8 @@
 //! program's fixed accounts against its constant, and each signer that stands for someone.
 
 use casino_core::chain::*;
-use casino_core::ids::FLOOR_HOUSE;
 use casino_core::magicblock::MAGIC_CONTEXT_ID;
-use casino_core::{pda, vault, CoreError};
+use casino_core::{pda, session, vault, CoreError};
 
 /// Refuses unless `account` is the one at `key`.
 pub fn require(account: &AccountInfo, key: &Pubkey) -> ProgramResult {
@@ -27,12 +26,14 @@ pub fn require_player(user: &Pubkey, spin_account: &AccountInfo, ledger: &Accoun
     require(ledger, &vault::ledger(user))
 }
 
-/// Refuses unless the casino floor's house signed.
-pub fn require_floor(floor_house: &AccountInfo) -> ProgramResult {
-    if !floor_house.is_signer() {
+/// Refuses unless `signer` signed and may act for the wallet `user` here: it is the wallet, or a
+/// key the wallet's session `store` at the vault allows this program now. No key is kept: whoever
+/// signs is checked against the wallet each time.
+pub fn require_acts_for(signer: &AccountInfo, user: &AccountInfo, store: &AccountInfo) -> ProgramResult {
+    if !signer.is_signer() {
         return Err(ProgramError::MissingRequiredSignature);
     }
-    if *floor_house.address() != FLOOR_HOUSE {
+    if !session::acts_for(signer, store, &crate::ID, &user.address().to_bytes())? {
         return Err(CoreError::Unauthorized.into());
     }
     Ok(())

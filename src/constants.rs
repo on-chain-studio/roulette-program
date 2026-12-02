@@ -46,10 +46,9 @@ pub const IDENTITY_BUMP: u8 = 252;
 
 
 /// The oracle queue a table's round asks for its ball on: the rollup's. Fixed, with the sysvar and
-/// the system program the request names: the house signs it (`round::require_vrf`).
-pub const ORACLE_QUEUE: Pubkey = Pubkey::from_str_const("5hBR571xnXppuCPveTrctfTU7tJLSN94nq7kv7FRK5Tc");
-pub const SLOT_HASHES: Pubkey = Pubkey::from_str_const("SysvarS1otHashes111111111111111111111111111");
-pub const SYSTEM_PROGRAM: Pubkey = Pubkey::from_str_const("11111111111111111111111111111111");
+/// the system program the request names: the house signs it, and casino-core's request refuses any other.
+pub use casino_core::chain::SYSTEM_PROGRAM;
+pub use casino_core::ids::{ORACLE_QUEUE, SLOT_HASHES};
 
 /// How long a table takes bets once a round is open. While anyone is seated the wheel rolls on by
 /// itself — betting, the ball, its result, the next betting — whether or not anyone bets; every bet
@@ -82,7 +81,7 @@ pub fn spin_members(human: &Pubkey) -> Vec<Pubkey> {
 /// Who a table's two private lists (its bettors, who is seated) name besides the program. The
 /// rollup takes a transaction over a private account only from a top-level program its permission
 /// names, and two others write the lists: the vault, over whose settle a bet lists its spin and
-/// refreshes its player, and the casino floor, which seats and unseats players. No player is
+/// refreshes its player, and the casino floor, which reads them. No player is
 /// named: who bets and who sits stays hidden from everyone at the wheel.
 pub fn list_members() -> Vec<Pubkey> {
     permission::ephemeral_members(&[PRIVATE_CASINO])

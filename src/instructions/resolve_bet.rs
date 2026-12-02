@@ -23,9 +23,6 @@ use crate::utils::{receipt, round};
 pub struct ResolveBet {
     pub human:     Pubkey,
     pub table_id:  u64,
-    /// The key that consented to the receipt. The vault checked it against the user's session
-    /// store before settling, which is the only authorisation this program could not do itself.
-    pub consenter: Pubkey,
     pub bets:      Vec<PlaceBet>,
     /// The referral code the bet named, if any: read only while the spin is not linked.
     pub referrer:  Referrer,
@@ -35,18 +32,19 @@ impl ResolveBet {
     #[inline(always)]
     pub fn process(&self, felt: &Felt) -> ProgramResult {
         place(
-            &Placer { human: self.human, table_id: self.table_id, consenter: self.consenter, referrer: self.referrer.0 },
+            &Placer { human: self.human, table_id: self.table_id, referrer: self.referrer.0 },
             Placing::Add(&self.bets),
             felt,
         )
     }
 }
 
-/// Who places, at which table, by which key.
+/// Who places, and at which table. Always the wallet: the key that signed the request is proved
+/// against it — by the vault where the player pays, by the request where they do not — and is
+/// kept nowhere.
 pub(crate) struct Placer {
     pub human:     Pubkey,
     pub table_id:  u64,
-    pub consenter: Pubkey,
     /// A referral code, 32 bytes, as the bet named it.
     pub referrer:  Option<[u8; 32]>,
 }
@@ -62,14 +60,12 @@ pub(crate) enum Placing<'b> {
 
 /// The accounts a bet's settle is called back over.
 ///
-/// A player seated at a casino floor station names it after these (the vault forwards a settle's
-/// trailing accounts): it becomes the spin's observer for this bet alone, so the ball's callback
-/// can tell the floor where it landed. A player seated at the table names its seated list after
-/// the station, if any, writable: the bet refreshes their seat, by their wallet. A player who is
+/// A player seated at the table names its seated list after these, writable (the vault forwards
+/// a settle's trailing accounts): the bet refreshes their seat, by their wallet. A player who is
 /// not seated is not seated by betting.
 /// Accounts: [receipt, vault_authority (signer), config, house, spin, ephemeral_vault,
 ///            magic_program, analytics, spin_permission, permission_program, table, bettors,
-///            bettors_permission, magic_context, station?, seated? (w)]
+///            bettors_permission, magic_context, seated? (w)]
 pub struct Felt<'x> {
     pub vault_authority:    &'x AccountInfo,
     pub config_account:     &'x AccountInfo,
@@ -93,7 +89,6 @@ struct Down {
     round:      u64,
     stake:      u64,
     version:    u32,
-    consenter:  [u8; 32],
 }
 
 /// A settled stake (or refund) made the spin's layout for the table's round. The table's first
@@ -129,7 +124,6 @@ pub(crate) fn place(who: &Placer, placing: Placing, f: &Felt) -> ProgramResult {
                 round: s.round as u64,
                 stake: s.stake,
                 version: Spin::layout_version(spin_account)?,
-                consenter: s.consenter,
             });
             (s.generation, s.number, s.seed)
         } else if s.status == SpinStatus::Collected as u64 {
@@ -174,17 +168,9 @@ pub(crate) fn place(who: &Placer, placing: Placing, f: &Felt) -> ProgramResult {
             if seen != down_stake {
                 return Err(GameError::LayoutMoved.into());
             }
-            let merged = layout::merge(&[], bets)?;
-            if let Some(d) = down {
-                // Less on the felt, or the same rearranged, moves nothing from the player, so the
-                // vault proved no consent: only the player, or the key that placed this bet.
-                let total = merged.iter().fold(0u64, |sum, bet| sum.saturating_add(bet.amount));
-                let key = who.consenter.to_bytes();
-                if total <= d.stake && key != who.human.to_bytes() && key != d.consenter {
-                    return Err(CoreError::Unauthorized.into());
-                }
-            }
-            (merged, version)
+            // A layout that moves nothing from the player had its signer proved by the request,
+            // against this same stake down.
+            (layout::merge(&[], bets)?, version)
         }
     };
 
@@ -208,7 +194,7 @@ pub(crate) fn place(who: &Placer, placing: Placing, f: &Felt) -> ProgramResult {
         s.discriminator = spin::DISCRIMINATOR;
         s.version = spin::VERSION;
         s.user = who.human.to_bytes();
-        s.consenter = who.consenter.to_bytes();
+        s._unused = [0; 32];
         s.table_id = who.table_id;
         s.status = SpinStatus::Bought as u64;
         s.generation = generation;
@@ -250,7 +236,7 @@ pub(crate) fn place(who: &Placer, placing: Placing, f: &Felt) -> ProgramResult {
         config_id: who.table_id,
         stake,
         paid: 0,
-        observer: observe::observer_from(f.rest),
+        observer: [0; 32],
         result: Spin::shown(&seed, number),
         bet: placed,
         ..Observable::new(observe::KIND_ROULETTE)
@@ -268,8 +254,7 @@ pub(crate) fn place(who: &Placer, placing: Placing, f: &Felt) -> ProgramResult {
         Analytics::count_placed(f.analytics_account, who.table_id)?;
     }
 
-    // The station is the floor's; the one trailing account this program owns is a seated list.
-    // Only `make_wheel` makes an account with its discriminator, with the table's id written in,
+    // The one trailing account this program owns is a seated list. Only `make_wheel` makes an account with its discriminator, with the table's id written in,
     // so the id is all that tells one table's list from another's — no address search.
     if let Some(list) = f.rest.iter().find(|account| account.owned_by(program_id)) {
         let s = Seated::load_mut(list)?;
