@@ -44,9 +44,6 @@ pub const HOUSE_LEDGER: Pubkey = Pubkey::from_str_const("Ap1bfuh4611cP3eyVB8byQ2
 pub const IDENTITY: Pubkey = Pubkey::from_str_const("4BxzduaJjyoJTLHkVak2aL9sNMASSRnuidfPFcMiDgxK");
 pub const IDENTITY_BUMP: u8 = 252;
 
-/// The signer the rollup's scheduler fires the house's tasks with
-/// (`casino_core::observe::executor(HOUSE)`): an instruction it signs is a task's own fire.
-pub const EXECUTOR: Pubkey = Pubkey::from_str_const("Bd7Lm7t3km5n8nvhQQLsTTTggq8iLBwub7abvDyNT8jX");
 
 /// The oracle queue a table's round asks for its ball on: the rollup's. Fixed, with the sysvar and
 /// the system program the request names: the house signs it (`round::require_vrf`).
@@ -123,7 +120,6 @@ mod tests {
         assert_eq!(find(b"house"), (HOUSE, HOUSE_BUMP));
         assert_eq!(find(b"identity"), (IDENTITY, IDENTITY_BUMP));
         assert_eq!(casino_core::vault::ledger(&HOUSE), HOUSE_LEDGER);
-        assert_eq!(casino_core::observe::executor(&HOUSE), EXECUTOR);
     }
 
     #[test]

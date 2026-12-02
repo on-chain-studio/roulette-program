@@ -1334,7 +1334,7 @@ fn own_tick(id: u64, round: u64, deadline: i64) -> Instruction {
 }
 
 fn executor() -> Pubkey {
-    fixed(roulette::constants::EXECUTOR)
+    fixed(casino_core::observe::executor(&roulette::constants::HOUSE))
 }
 
 /// A VRF request as the stand-in recorded it: the input, the callback's number, its accounts
