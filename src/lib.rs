@@ -499,7 +499,7 @@ impl Roulette {
         )?)
     }
 
-    /// The round's own task, signed by the house's crank executor: at the betting deadline it
+    /// The round's own task, known by the marker on the bettors' list: at the betting deadline it
     /// closes the betting, asks the VRF for the ball, once, and schedules the result's end; at the
     /// result's end it opens the next round if anyone is seated and stops the wheel if nobody is.
     #[instruction(discriminator = 25)]
@@ -517,13 +517,12 @@ impl Roulette {
         system_program: &Account<'a>,
         vrf_program: &Account<'a>,
         seated: &Account<'a>,
-        executor: &Account<'a>,
         args: tick::Tick,
     ) -> Result<()> {
         Ok(args.process(
             table.info.as_view(), bettors.info.as_view(), house.info.as_view(), magic_context.info.as_view(),
             magic_program.info.as_view(), identity.info.as_view(), oracle_queue.info.as_view(), slot_hashes.info.as_view(),
-            system_program.info.as_view(), vrf_program.info.as_view(), seated.info.as_view(), executor.info.as_view(),
+            system_program.info.as_view(), vrf_program.info.as_view(), seated.info.as_view(),
         )?)
     }
 
@@ -594,13 +593,13 @@ impl Roulette {
         player_ledger: &mut Account<'a>,
         vault_program: &Account<'a>,
         analytics: &mut Account<'a>,
-        executor: &Account<'a>,
         magic_context: &mut Account<'a>,
         magic_program: &Account<'a>,
+        args: pay_spin::PaySpin,
     ) -> Result<()> {
-        Ok(pay_spin::PaySpin.process(
+        Ok(args.process(
             house.info.as_view(), house_ledger.info.as_view(), spin.info.as_view(), player_ledger.info.as_view(),
-            vault_program.info.as_view(), analytics.info.as_view(), executor.info.as_view(), magic_context.info.as_view(),
+            vault_program.info.as_view(), analytics.info.as_view(), magic_context.info.as_view(),
             magic_program.info.as_view(),
         )?)
     }
@@ -731,18 +730,17 @@ impl Roulette {
     #[allow(clippy::too_many_arguments)]
     pub fn credit_referral<'a>(
         &self,
-        executor: &Account<'a>,
         house: &mut Account<'a>,
         spin: &mut Account<'a>,
         analytics: &mut Account<'a>,
         ephemeral_vault: &mut Account<'a>,
         magic_program: &Account<'a>,
-        rest: &Remaining<'a>,
+        player: &mut Account<'a>,
         args: credit_referral::CreditReferral,
     ) -> Result<()> {
         Ok(args.process(
-            executor.info.as_view(), house.info.as_view(), spin.info.as_view(), analytics.info.as_view(),
-            ephemeral_vault.info.as_view(), magic_program.info.as_view(), &views(rest),
+            house.info.as_view(), spin.info.as_view(), analytics.info.as_view(),
+            ephemeral_vault.info.as_view(), magic_program.info.as_view(), player.info.as_view(),
         )?)
     }
 
@@ -751,16 +749,15 @@ impl Roulette {
     #[allow(clippy::too_many_arguments)]
     pub fn link_referral<'a>(
         &self,
-        executor: &Account<'a>,
         house: &mut Account<'a>,
         code: &Account<'a>,
-        spin: &Account<'a>,
+        spin: &mut Account<'a>,
         magic_context: &mut Account<'a>,
         magic_program: &Account<'a>,
         args: link_referral::LinkReferral,
     ) -> Result<()> {
         Ok(args.process(
-            executor.info.as_view(), house.info.as_view(), code.info.as_view(), spin.info.as_view(),
+            house.info.as_view(), code.info.as_view(), spin.info.as_view(),
             magic_context.info.as_view(), magic_program.info.as_view(),
         )?)
     }
@@ -772,7 +769,7 @@ impl Roulette {
         claimer: &Signer<'a>,
         user: &Account<'a>,
         house: &mut Account<'a>,
-        spin: &Account<'a>,
+        spin: &mut Account<'a>,
         magic_context: &mut Account<'a>,
         magic_program: &Account<'a>,
     ) -> Result<()> {
@@ -787,7 +784,6 @@ impl Roulette {
     #[allow(clippy::too_many_arguments)]
     pub fn pay_referral<'a>(
         &self,
-        executor: &Account<'a>,
         house: &mut Account<'a>,
         house_ledger: &mut Account<'a>,
         spin: &mut Account<'a>,
@@ -796,7 +792,7 @@ impl Roulette {
         analytics: &mut Account<'a>,
     ) -> Result<()> {
         Ok(pay_referral::PayReferral.process(
-            executor.info.as_view(), house.info.as_view(), house_ledger.info.as_view(), spin.info.as_view(),
+            house.info.as_view(), house_ledger.info.as_view(), spin.info.as_view(),
             player_ledger.info.as_view(), vault_program.info.as_view(), analytics.info.as_view(),
         )?)
     }

@@ -1,5 +1,6 @@
 use bytemuck::{Pod, Zeroable};
 use casino_core::chain::*;
+use casino_core::marker;
 use casino_core::observe::{self, Observable};
 use casino_core::quests::{self, Quests};
 use casino_core::referral::{self, Referral};
@@ -51,9 +52,10 @@ impl From<&PlaceBet> for Bet {
 
 /// `["spin", user]` — the player's spin, reused from one bet to the next so its rent is paid once.
 ///
-/// The account is `[Spin][terms][referral][quests][trailer]`: the spin, the terms of the round it
-/// rides (the table's copy, so a re-tuned table cannot rewrite a bet someone already owns), the
-/// player's [`Referral`] and [`Quests`] sections, and last the casino floor's [`Observable`] trailer. Private on the
+/// The account is `[Spin][terms][referral][quests][markers][trailer]`: the spin, the terms of the
+/// round it rides (the table's copy, so a re-tuned table cannot rewrite a bet someone already
+/// owns), the player's [`Referral`] and [`Quests`] sections, the markers of what the house has
+/// scheduled for this spin, and last the casino floor's [`Observable`] trailer. Private on the
 /// rollup: its permission names the player, so nobody else can read a layout or a result.
 #[repr(C)]
 #[derive(Pod, Zeroable, Clone, Copy)]
@@ -73,10 +75,7 @@ pub struct Spin {
     pub number:        u8,
     /// Bets in the layout. Only this many of `bets` are meaningful.
     pub count:         u8,
-    /// 1 while the at-once fire of the spin's payout task is still to come; 0 once it has (see
-    /// `PaySpin`).
-    pub arming:        u8,
-    pub _pad:          [u8; 1],
+    pub _pad:          [u8; 2],
     /// The table's round this layout joined, whose ball it is paid on. A round lasts thirty
     /// seconds: four billion of them outlast the program.
     pub round:         u32,
@@ -106,8 +105,28 @@ impl Spin {
     /// trailer, which is the account's last bytes.
     pub const QUESTS_AT: usize = Self::REFERRAL_AT + referral::SIZE;
 
+    /// Where the markers sit, one slot per step the house schedules for a spin: its payout, the
+    /// link of its player to a referrer, the credit of a stake's cut, and the payout of what its
+    /// player has earned as a referrer.
+    pub const MARKERS_AT: usize = Self::QUESTS_AT + quests::SIZE;
+    pub const PAY_MARK: usize = Self::MARKERS_AT;
+    pub const LINK_MARK: usize = Self::PAY_MARK + marker::SIZE;
+    pub const CREDIT_MARK: usize = Self::LINK_MARK + marker::SIZE;
+    pub const REFER_PAY_MARK: usize = Self::CREDIT_MARK + marker::SIZE;
+
     /// The size of every spin account.
-    pub const ACCOUNT_SIZE: usize = Self::QUESTS_AT + quests::SIZE + observe::SIZE;
+    pub const ACCOUNT_SIZE: usize = Self::REFER_PAY_MARK + marker::SIZE + observe::SIZE;
+
+    /// A spin from before the quests and the markers, grown to the size a spin has: both sections
+    /// read as nothing when zero, and the trailer, which moved, is the bet's to write.
+    pub fn grow(account: &AccountInfo, house: &AccountInfo, ephemeral_vault: &AccountInfo, magic_program: &AccountInfo, house_seeds: &[&[u8]]) -> ProgramResult {
+        if account.data_len() == 0 || account.data_len() >= Self::ACCOUNT_SIZE || !account.owned_by(&crate::ID) {
+            return Ok(());
+        }
+        casino_core::magicblock::resize_ephemeral_account(house, account, ephemeral_vault, magic_program, Self::ACCOUNT_SIZE as u32, &[house_seeds])?;
+        account.try_borrow_mut_data()?[Self::QUESTS_AT..].fill(0);
+        Ok(())
+    }
 
     pub fn wagers(&self) -> impl Iterator<Item = Wager> + '_ {
         self.bets[..(self.count as usize).min(MAX_BETS)].iter().map(Bet::wager)

@@ -3,12 +3,14 @@ use casino_core::chain::*;
 use casino_core::referral;
 
 use crate::constants::{ANALYTICS, HOUSE, HOUSE_SEEDS};
+use crate::state::spin::Spin;
 use crate::utils::accounts::{require, require_magic_context};
 
 /// Finds the referrer behind a referral code: the house's task, scheduled when an unlinked
 /// player's stake settled naming one. The code is the referrer's player account in any game;
 /// its owner's spin here gets the credit that links the player, if that spin exists.
-/// Accounts: [executor (signer), house, code, spin (the player's), magic_context, magic_program]
+/// Nobody signs it: the player's spin holds its marker, and the marker of the credit it schedules.
+/// Accounts: [house, code, spin (the player's), magic_context, magic_program]
 #[derive(BorshDeserialize, BorshSerialize)]
 pub struct LinkReferral {
     pub amount: u64,
@@ -20,7 +22,6 @@ impl LinkReferral {
     #[allow(clippy::too_many_arguments)]
     pub fn process(
         &self,
-        executor: &AccountInfo,
         house: &AccountInfo,
         code: &AccountInfo,
         spin_account: &AccountInfo,
@@ -30,9 +31,10 @@ impl LinkReferral {
         require(house, &HOUSE)?;
         require_magic_context(magic_context)?;
         referral::link(
-            &crate::ID, executor, house, HOUSE_SEEDS, code, spin_account,
+            &crate::ID, house, HOUSE_SEEDS, code, spin_account,
             magic_context, magic_program, b"spin", &ANALYTICS,
-            crate::RouletteInstruction::CREDIT_REFERRAL, self.amount, self.generation,
+            crate::RouletteInstruction::LINK_REFERRAL, crate::RouletteInstruction::CREDIT_REFERRAL,
+            self.amount, self.generation, Spin::LINK_MARK, Spin::CREDIT_MARK,
         )
     }
 }

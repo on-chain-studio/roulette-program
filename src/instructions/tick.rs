@@ -1,21 +1,22 @@
 use borsh::{BorshDeserialize, BorshSerialize};
 use casino_core::chain::*;
-use casino_core::{pda, vrf};
+use casino_core::{marker, pda, vrf};
 
 use crate::constants::{HOUSE, HOUSE_SEEDS, IDENTITY, IDENTITY_BUMP, RESULT_SECS, SPIN_SECS};
 use crate::state::table::{Bettors, Phase, Seated, Table};
-use crate::utils::accounts::{require, require_executor, require_magic_context};
+use crate::utils::accounts::{require, require_magic_context};
 use crate::utils::round;
 
 /// The table's round running itself, fired at its deadlines and nowhere between: the round's one
 /// task (`round::tick_id`) lands on the betting's close, and is scheduled again from that fire,
 /// under the same id, to land on the result's end (`round::at`).
 ///
-/// Only that task fires it, signed by the house's crank executor. A fire is the deadline it was
-/// armed for (its data names it), whatever the rollup's clock reads; the scheduler's at-once
-/// arming fire is only noted (`Bettors::arming`), and a fire for a round or a deadline the table
-/// has moved past does nothing. A wheel whose task ran out stands still until the next player
-/// sits or bets (`Table::stopped`).
+/// Nobody signs it. The house wrote the marker of the one tick it scheduled on the bettors' list
+/// (`Bettors::mark`); a tick that is not that one does nothing, and neither does one sent before
+/// its deadline — the scheduler's at-once fire is one — so whoever carries it changes nothing. A
+/// fire acts for the deadline its data names, and clears the marker; one for a round or a deadline
+/// the table has moved past does nothing. A wheel whose task ran out stands still until the next
+/// player sits or bets (`Table::stopped`).
 ///
 /// At the betting deadline the round closes — no bet joins it from then on — and the house asks
 /// the VRF for the ball, once, the callback named with the table and every spin in the round; a
@@ -26,7 +27,7 @@ use crate::utils::round;
 /// At the result's end the wheel rolls on — the next round opens, with its own task — if anyone is
 /// still seated, and stops if nobody is.
 /// Accounts: [table (w), bettors (w), house (w), magic_context (w), magic_program, identity,
-///            oracle_queue (w), slot_hashes, system_program, vrf_program, seated, executor (s)]
+///            oracle_queue (w), slot_hashes, system_program, vrf_program, seated]
 #[derive(BorshDeserialize, BorshSerialize)]
 pub struct Tick {
     pub round:    u64,
@@ -50,12 +51,10 @@ impl Tick {
         system_program: &AccountInfo,
         vrf_program: &AccountInfo,
         seated_account: &AccountInfo,
-        executor: &AccountInfo,
     ) -> ProgramResult {
         let program_id = &crate::ID;
         require(house, &HOUSE)?;
         require(identity, &IDENTITY)?;
-        require_executor(executor)?;
         require_magic_context(magic_context)?;
         round::require_vrf(oracle_queue, slot_hashes, system_program, vrf_program)?;
 
@@ -68,8 +67,10 @@ impl Tick {
             return Ok(());
         }
         let b = Bettors::load_mut(bettors_account)?;
-        if b.arming != 0 {
-            b.arming = 0;
+        let scheduled = round::tick_instruction(
+            table_account.address(), bettors_account.address(), seated_account.address(), self.round, self.deadline,
+        );
+        if !marker::take_field(&mut b.mark, &marker::of_instruction(&scheduled), self.deadline)? {
             return Ok(());
         }
         if self.deadline == 0 || self.deadline != t.deadline {

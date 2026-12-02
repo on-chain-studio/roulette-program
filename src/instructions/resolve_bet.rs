@@ -110,6 +110,7 @@ pub(crate) fn place(who: &Placer, placing: Placing, f: &Felt) -> ProgramResult {
     require(f.analytics_account, &ANALYTICS)?;
     require_magic_context(f.magic_context)?;
     let spin_bump = pda::validate(program_id, spin_account, &[b"spin", who.human.as_ref()])?;
+    Spin::grow(spin_account, f.house, f.ephemeral_vault, f.magic_program, HOUSE_SEEDS)?;
     let spin_seeds: &[&[u8]] = &[b"spin", who.human.as_ref(), &[spin_bump]];
 
     // The spin is reused, so the bet before must be done with: collected — or this round's bet,
@@ -213,8 +214,7 @@ pub(crate) fn place(who: &Placer, placing: Placing, f: &Felt) -> ProgramResult {
         s.generation = generation;
         s.number = number;
         s.seed = seed;
-        s.arming = 0;
-        s._pad = [0; 1];
+        s._pad = [0; 2];
         s.round = u32::try_from(round).map_err(|_| ProgramError::ArithmeticOverflow)?;
         s.lay(&layout, stake);
         s.placed()
@@ -236,7 +236,7 @@ pub(crate) fn place(who: &Placer, placing: Placing, f: &Felt) -> ProgramResult {
     if let (None, Some(code)) = (section.referrer(), who.referrer) {
         referral::schedule_link(
             program_id, f.house, HOUSE_SEEDS, f.magic_context, f.magic_program,
-            &Pubkey::new_from_array(code), spin_account.address(), generation,
+            &Pubkey::new_from_array(code), spin_account, Spin::LINK_MARK, generation,
             crate::RouletteInstruction::LINK_REFERRAL, 0,
         )?;
     }

@@ -7,22 +7,24 @@ use casino_core::referral;
 use crate::constants::{ANALYTICS, HOUSE, HOUSE_SEEDS};
 use crate::state::analytics::Analytics;
 use crate::state::spin::Spin;
-use crate::utils::accounts::{require, require_executor};
+use crate::utils::accounts::require;
 
 /// Credits a referrer their cut of a stake: the house's task, scheduled when a referred player's
-/// spin was paid out. The amount is the task's own, and only the house's executor signs one. A
+/// spin was paid out. Nobody signs it: the spin of the player whose stake it is holds its marker
+/// (`Spin::CREDIT_MARK`), and a credit that is not the one the house scheduled does nothing. A
 /// referrer with no spin here is credited nothing, and the house keeps that cut.
 ///
-/// A credit from a link names the player's spin after these, and links it to the referrer's spin;
-/// a player linked to someone else since is left alone, and so is the cut.
+/// A credit from a link also links the player's spin to the referrer's spin; a player linked to
+/// someone else since is left alone, and so is the cut.
 ///
 /// The task is casino-core's, the same for every game, and names the ephemeral vault and the Magic
 /// program for the games that need them; roulette does not.
-/// Accounts: [executor (signer), house, spin (the referrer's), analytics, ephemeral_vault,
-///            magic_program, player's spin?]
+/// Accounts: [house, spin (the referrer's), analytics, ephemeral_vault, magic_program,
+///            player's spin]
 #[derive(BorshDeserialize, BorshSerialize)]
 pub struct CreditReferral {
     pub amount: u64,
+    pub link:   bool,
 }
 
 impl CreditReferral {
@@ -30,29 +32,34 @@ impl CreditReferral {
     #[allow(clippy::too_many_arguments)]
     pub fn process(
         &self,
-        executor: &AccountInfo,
         house: &AccountInfo,
         spin_account: &AccountInfo,
         analytics_account: &AccountInfo,
         _ephemeral_vault: &AccountInfo,
         _magic_program: &AccountInfo,
-        rest: &[AccountInfo],
+        player: &AccountInfo,
     ) -> ProgramResult {
         let program_id = &crate::ID;
         require(house, &HOUSE)?;
         require(analytics_account, &ANALYTICS)?;
-        require_executor(executor)?;
+
+        let Ok(staking) = Spin::load(player) else { return Ok(()) };
+        pda::validate(program_id, player, &[b"spin", &staking.user])?;
+        if !referral::credit_scheduled(
+            program_id, &HOUSE, spin_account.address(), &ANALYTICS, crate::RouletteInstruction::CREDIT_REFERRAL,
+            self.amount, player, self.link, Spin::CREDIT_MARK,
+        )? {
+            return Ok(());
+        }
 
         let Ok(referrer) = Spin::load(spin_account) else { return Ok(()) };
         pda::validate(program_id, spin_account, &[b"spin", &referrer.user])?;
         let Some(mut section) = Spin::referral(spin_account) else { return Ok(()) };
 
-        if let Some(player) = rest.first() {
+        if self.link {
             if player.address() == spin_account.address() {
                 return Ok(());
             }
-            let Ok(linking) = Spin::load(player) else { return Ok(()) };
-            pda::validate(program_id, player, &[b"spin", &linking.user])?;
             let Some(mut linked) = Spin::referral(player) else { return Ok(()) };
             if !linked.link(spin_account.address(), unix_timestamp()?, Analytics::referrals(analytics_account)) {
                 return Ok(());
@@ -82,7 +89,7 @@ pub(crate) fn credit_stake(spin_account: &AccountInfo, house: &AccountInfo, magi
     };
     referral::schedule_credit(
         &crate::ID, house, HOUSE_SEEDS, magic_context, magic_program,
-        spin_account.address(), generation, &referrer, &ANALYTICS,
+        spin_account, Spin::CREDIT_MARK, generation, &referrer, &ANALYTICS,
         crate::RouletteInstruction::CREDIT_REFERRAL, referral::cut(stake), false,
     )
 }

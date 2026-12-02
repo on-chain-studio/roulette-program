@@ -71,7 +71,7 @@ impl CallbackRound {
         }
 
         for spin_account in spins {
-            self.land(spin_account, t, number, house, magic_context, magic_program, rolled - now)?;
+            self.land(spin_account, t, number, house, magic_context, magic_program, rolled - now, now)?;
         }
         Ok(())
     }
@@ -90,6 +90,7 @@ impl CallbackRound {
         magic_context: &AccountInfo,
         magic_program: &AccountInfo,
         pay_in: i64,
+        now: i64,
     ) -> ProgramResult {
         let Ok(spin) = Spin::load_mut(spin_account) else { return Ok(()) };
         if spin.table_id != t.id || spin.round as u64 != t.round || spin.status != SpinStatus::Bought as u64 {
@@ -106,10 +107,9 @@ impl CallbackRound {
         };
         spin.seed = self.randomness;
         spin.status = SpinStatus::Rolled as u64;
-        spin.arming = round::arms(pay_in) as u8;
         let user = Pubkey::new_from_array(spin.user);
         // The house pays it by itself, as the ball comes to rest.
-        round::schedule_pay(house, magic_context, magic_program, spin_account.address(), &user, t.round, pay_in)?;
+        round::schedule_pay(house, magic_context, magic_program, spin_account, &user, t.round, pay_in, now)?;
 
         let Some(mut trailer) = Spin::observable(spin_account) else { return Ok(()) };
         trailer.status = observe::RESULT;

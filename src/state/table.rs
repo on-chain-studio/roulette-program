@@ -103,10 +103,11 @@ pub struct Bettors {
     /// The round these spins joined.
     pub round:         u64,
     pub count:         u32,
-    /// 1 while the scheduler's at-once arming fire of the round's task is still to come; 0 once it
-    /// has. The task's next fire is then its landing, which acts for its deadline.
-    pub arming:        u32,
+    pub _pad:          u32,
     pub spins:         [[u8; 32]; MAX_BETTORS],
+    /// The marker of the `Tick` the house has scheduled for the round, cleared as that tick acts.
+    /// Last, so a list from before it is grown to it in place.
+    pub mark:          [u8; 32],
 }
 
 // Wire format: clients read the table by offset.
@@ -117,7 +118,7 @@ const _: () = assert!(core::mem::offset_of!(Table, phase) == 48);
 const _: () = assert!(core::mem::offset_of!(Table, closed_at) == 52);
 const _: () = assert!(core::mem::offset_of!(Table, seed) == 56);
 const _: () = assert!(core::mem::offset_of!(Table, history) == 88);
-const _: () = assert!(size_of::<Bettors>() == 40 + 32 * MAX_BETTORS);
+const _: () = assert!(size_of::<Bettors>() == 40 + 32 * MAX_BETTORS + 32);
 const _: () = assert!(size_of::<RoundTerms>() == 80);
 
 impl Table {
