@@ -22,9 +22,15 @@ use crate::RouletteInstruction as ix;
 /// task once at once, ignoring its interval, then every interval: so a deadline still ahead is two
 /// fires `secs` apart — the first, at once, finds its time not come and does nothing; the second
 /// lands on the deadline. One already due is a single fire, at once. Never a repeating clock: nothing fires but at a deadline.
+///
+/// The second fire is aimed [`LATE_SECS`] past the deadline: a fire that reads a clock short of
+/// its time does nothing and is the task's last, and the scheduler counts slots, not seconds.
 pub fn at(secs: i64) -> (u64, u64) {
-    if secs <= 0 { (1, 1) } else { (secs as u64 * 1_000, 2) }
+    if secs <= 0 { (1, 1) } else { ((secs + LATE_SECS) as u64 * 1_000, 2) }
 }
+
+/// How far past its deadline a timed fire is aimed.
+pub const LATE_SECS: i64 = 1;
 
 /// The task a round runs under: one per table and round. It lands on the betting's close, then —
 /// scheduled again under the same id from that fire — on the result's end.

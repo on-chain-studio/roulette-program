@@ -106,14 +106,15 @@ impl Spin {
     pub const QUESTS_AT: usize = Self::REFERRAL_AT + referral::SIZE;
 
     /// Where the markers sit, one slot per step the house schedules for a spin: its payout, the
-    /// link of its player to a referrer and the credit of a stake's cut.
+    /// link of its player to a referrer and the credit of a stake's cut, with the amount still
+    /// pending beside it (`referral::CREDIT_SLOT`).
     pub const MARKERS_AT: usize = Self::QUESTS_AT + quests::SIZE;
     pub const PAY_MARK: usize = Self::MARKERS_AT;
     pub const LINK_MARK: usize = Self::PAY_MARK + marker::SIZE;
     pub const CREDIT_MARK: usize = Self::LINK_MARK + marker::SIZE;
 
     /// The size of every spin account.
-    pub const ACCOUNT_SIZE: usize = Self::CREDIT_MARK + marker::SIZE + observe::SIZE;
+    pub const ACCOUNT_SIZE: usize = Self::CREDIT_MARK + referral::CREDIT_SLOT + observe::SIZE;
 
     pub fn wagers(&self) -> impl Iterator<Item = Wager> + '_ {
         self.bets[..(self.count as usize).min(MAX_BETS)].iter().map(Bet::wager)
