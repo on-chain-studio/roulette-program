@@ -494,7 +494,6 @@ impl Roulette {
     ) -> Result<()> {
         Ok(sync_analytics_permission::SyncAnalyticsPermission.process::<Roulette>(
             admin.info.as_view(), analytics.info.as_view(), permission.info.as_view(), permission_program.info.as_view(),
-            constants::analytics_members(),
         )?)
     }
 

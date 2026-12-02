@@ -7,7 +7,7 @@ use casino_core::CoreError;
 
 use casino_core::Casino;
 
-use crate::constants::{analytics_members, TREASURIES};
+use crate::constants::TREASURIES;
 use crate::Roulette;
 use crate::state::analytics::Analytics;
 use crate::state::config::{self, Config, INITIAL_TABLES};
@@ -115,7 +115,7 @@ impl Initialize {
             permission,
             initializer,
             system_program,
-            analytics_members(),
+            Roulette::analytics_members(),
         )?;
 
         // Grow a short shelf up to the starting size, never shrink — it may hold live tables.
