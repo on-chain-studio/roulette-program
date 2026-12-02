@@ -38,6 +38,9 @@ use crate::instructions::resolve_bet::Felt;
 use crate::utils::receipt::Request;
 
 pub mod constants;
+pub mod migrations {
+    pub mod markers;
+}
 pub mod error;
 
 pub mod instructions {

@@ -115,17 +115,6 @@ impl Spin {
     /// The size of every spin account.
     pub const ACCOUNT_SIZE: usize = Self::CREDIT_MARK + marker::SIZE + observe::SIZE;
 
-    /// A spin from before the quests and the markers, grown to the size a spin has: both sections
-    /// read as nothing when zero, and the trailer, which moved, is the bet's to write.
-    pub fn grow(account: &AccountInfo, house: &AccountInfo, ephemeral_vault: &AccountInfo, magic_program: &AccountInfo, house_seeds: &[&[u8]]) -> ProgramResult {
-        if account.data_len() == 0 || account.data_len() >= Self::ACCOUNT_SIZE || !account.owned_by(&crate::ID) {
-            return Ok(());
-        }
-        casino_core::magicblock::resize_ephemeral_account(house, account, ephemeral_vault, magic_program, Self::ACCOUNT_SIZE as u32, &[house_seeds])?;
-        account.try_borrow_mut_data()?[Self::QUESTS_AT..].fill(0);
-        Ok(())
-    }
-
     pub fn wagers(&self) -> impl Iterator<Item = Wager> + '_ {
         self.bets[..(self.count as usize).min(MAX_BETS)].iter().map(Bet::wager)
     }

@@ -159,13 +159,7 @@ fn make_list(
     permission_program: &AccountInfo,
 ) -> ProgramResult {
     let bump = pda::validate(&crate::ID, list, &[seed, id])?;
-    if list.data_len() != 0 && list.data_len() < size {
-        // A list from before its last field: grown in place, the house sponsoring the difference.
-        // The room reads as nothing.
-        let old = list.data_len();
-        resize_ephemeral_account(house, list, ephemeral_vault, magic_program, size as u32, &[HOUSE_SEEDS])?;
-        list.try_borrow_mut_data()?[old..].fill(0);
-    }
+    crate::migrations::markers::grow_list(list, size, house, ephemeral_vault, magic_program, HOUSE_SEEDS)?;
     if *list_permission.address() != permission::address(list.address()) {
         return Err(CoreError::InvalidPDA.into());
     }
