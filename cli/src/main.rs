@@ -240,10 +240,6 @@ enum Command {
     Referral { wallet: Option<PathBuf> },
     /// Asks the house to pay what this wallet is owed as a referrer into its ledger; the wallet signs.
     ClaimReferral { wallet: PathBuf },
-    /// Admin: rewrites the analytics permission to exactly the members the program names — the
-    /// program, the vault, the analytics readers and the casino floor — dropping anyone else.
-    /// Sent wherever the permission lives; a no-op once it already matches.
-    SyncAnalyticsPermission,
     /// Brings a player's spin permission up to the members the program names, keeping the ones
     /// it has. Permissionless; rollup. The admin's spin by default.
     UpgradePermissions { player: Option<String> },
@@ -506,17 +502,6 @@ async fn main() -> Result<()> {
             let ix = built(generated::Roulette::claim_referral_instruction(user, user, house(), spin_of(&user), MAGIC_CONTEXT, MAGIC_PROGRAM))?;
             at.send(&[ix], &[&wallet]).await?;
             println!("✅ claimed: the house's task pays {user} what it is owed");
-            Ok(())
-        }
-        Command::SyncAnalyticsPermission => {
-            let permission = permission::address(&analytics());
-            let wanted: Vec<Pubkey> = roulette::constants::analytics_members();
-            let ix = built(generated::Roulette::sync_analytics_permission_instruction(admin, analytics(), permission, PERMISSION_PROGRAM))?;
-            let signature = match chain.holding(&permission, &chain.admin).await? {
-                Some((_, there)) => there.send(&[ix], &[&chain.admin]).await?,
-                None => chain.base.send(&[ix], &[&chain.admin]).await?,
-            };
-            println!("✅ the analytics permission names {}: {}", wanted.iter().map(|k| short(*k)).collect::<Vec<_>>().join(", "), short(signature));
             Ok(())
         }
         Command::UpgradePermissions { player } => {

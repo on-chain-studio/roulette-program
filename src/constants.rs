@@ -3,15 +3,11 @@
 //! operate every game on the shelf.
 
 use casino_core::chain::*;
-use casino_core::ids::{OPS_KEY, OPS_ONLY};
+use casino_core::ids::{DEV_KEY, OPS_KEY, OPS_ONLY};
 use casino_core::permission;
 use casino_core::Casino;
 
 use crate::Roulette;
-
-/// The dev key. Written out here because casino-core's `DEV_KEY` names a compromised key, which
-/// must not read the books.
-pub const DEV_KEY: Pubkey = Pubkey::from_str_const("devXX1gTXh7fNSsbhrcVHGR2qmPnQD6TZRcNaUtxvKp");
 
 /// Who may read the analytics counters on the TEE: the dev key (its token feeds the hosted
 /// analytics watcher) and the ops key. Reading is all the dev key does here — it signs no admin
@@ -107,8 +103,6 @@ mod tests {
     fn only_the_ops_key_signs_admin_instructions() {
         assert!(Roulette::is_admin(&OPS_KEY));
         assert!(!Roulette::is_admin(&DEV_KEY), "the dev key is a hot wallet");
-        assert!(!Roulette::is_admin(&casino_core::ids::DEV_KEY), "the compromised 691a key");
-        assert!(!ANALYTICS_READERS.contains(&casino_core::ids::DEV_KEY), "691a reads nothing");
     }
 
     #[test]

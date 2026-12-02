@@ -754,7 +754,7 @@ dependencies = [
 [[package]]
 name = "casino-core"
 version = "0.1.0"
-source = "git+ssh://git@github.com:22/on-chain-studio/casino-core.git?branch=feature%2Fmarkers#c240369ee80ce4897885192de2bed14db618ad45"
+source = "git+ssh://git@github.com:22/on-chain-studio/casino-core.git?branch=feature%2Fmarkers#ff0bc60a63fed5021a489cd4f40c6f2b015ec4af"
 dependencies = [
  "borsh",
  "bytemuck",
@@ -767,7 +767,7 @@ dependencies = [
 [[package]]
 name = "casino-ops"
 version = "0.1.0"
-source = "git+ssh://git@github.com/on-chain-studio/casino-ops.git#018b3c81848e858a7e10b62301fd3744cedc589d"
+source = "git+ssh://git@github.com/on-chain-studio/casino-ops.git#03ca24760071922a5cf909ceab5dd5e7f2a1ed71"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -3306,7 +3306,6 @@ dependencies = [
  "borsh",
  "bytemuck",
  "casino-core",
- "ephemeral-rollups-pinocchio",
  "pinocchio",
  "roulette-engine",
  "solarium",

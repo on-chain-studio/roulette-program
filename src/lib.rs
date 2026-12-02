@@ -54,7 +54,6 @@ pub mod instructions {
     pub mod resolve_collect;
 
     pub mod upgrade_permissions;
-    pub mod sync_analytics_permission;
 
     pub mod tick;
     pub mod callback_round;
@@ -493,8 +492,9 @@ impl Roulette {
         permission: &mut Account<'a>,
         permission_program: &Account<'a>,
     ) -> Result<()> {
-        Ok(sync_analytics_permission::SyncAnalyticsPermission.process(
+        Ok(sync_analytics_permission::SyncAnalyticsPermission.process::<Roulette>(
             admin.info.as_view(), analytics.info.as_view(), permission.info.as_view(), permission_program.info.as_view(),
+            constants::analytics_members(),
         )?)
     }
 
