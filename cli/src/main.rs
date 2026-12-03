@@ -17,8 +17,8 @@
 //! roulette-ops upgrade-permissions [player] a spin's permission up to the program's members
 //! ```
 //!
-//! Devnet unless `--mainnet`; the TEE unless `--public`; the admin key is `--keypair`,
-//! `$CASINO_ADMIN_KEYPAIR` or the cluster's own in the keys folder (`$KEYS_DIR`, else `~/keys`).
+//! Devnet unless `--mainnet`; the TEE unless `--public`; the admin key is `--keypair`
+//! or `$CASINO_ADMIN_KEYPAIR`.
 
 mod play;
 

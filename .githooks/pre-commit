@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Refuses a commit that would add a Solana secret key: a JSON array of exactly 64 byte values,
-# whatever the file is called. Keys live in ~/keys, never in a repository — once pushed, a key
+# whatever the file is called. Keys live outside the repository, never in it — once pushed, a key
 # is in the history for good. `git commit --no-verify` overrides, deliberately.
 set -euo pipefail
 
@@ -16,6 +16,6 @@ while IFS= read -r -d '' path; do
 done < <(git diff --cached --name-only --diff-filter=ACMR -z)
 
 if [ "$found" -ne 0 ]; then
-    echo "Keep keys in ~/keys and read them by path. Override with --no-verify only if it is not a key." >&2
+    echo "Keep keys outside the repository and read them by path. Override with --no-verify only if it is not a key." >&2
     exit 1
 fi

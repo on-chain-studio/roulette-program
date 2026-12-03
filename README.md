@@ -6,10 +6,8 @@ whole wire interface), and bytemuck state. Everything below the game is `../casi
 and its receipts, MagicBlock's delegation, ephemeral accounts, TEE permissions, tasks and VRF, the
 config shelf, referrals, and the admin instructions 2–4, 6, 8–14 and `add_caller`.
 
-Program id: `roULPZup65qGoWNTNz3zinCeGei2mFg9Mvs3txXtPGn` — **live on devnet**, upgrade authority
-`devkDCABaxVfBw2MVzhU4FtnZeG48p7n2HadUeEKAr5`. Its keypair, and the upgrade authority's, live
-outside the repository (`~/keys`). The admins are the ops keys alone (`casino_core::ids::OPS_ONLY`: devnet's `devk…`, mainnet's
-`casino_admin`);
+Program id: `roULPZup65qGoWNTNz3zinCeGei2mFg9Mvs3txXtPGn` — **live on mainnet**. The admins are the ops
+keys alone (`casino_core::ids::OPS_ONLY`);
 the dev key (`casino_core::ids::DEV_KEY`) is no admin, reads nothing and signs nothing. The analytics
 are read by the two ops keys and the casino floor.
 
@@ -238,12 +236,10 @@ included, so real figures are higher). Measured 2026-12-03 on the six-player bui
 ### Deploying
 
 ```sh
-cargo build-sbf --tools-version v1.58 --arch v3 -- --locked   # devnet refuses sBPF v0-v2
-B=~/.local/share/solana-4.0.0/solana-release/bin              # the 3.x cli cannot read a v3 file
-$B/solana program deploy target/deploy/roulette.so --program-id roULPZup65qGoWNTNz3zinCeGei2mFg9Mvs3txXtPGn \
-  --upgrade-authority ~/keys/devkDCABaxVfBw2MVzhU4FtnZeG48p7n2HadUeEKAr5.json -u devnet
-$B/solana program dump roULPZup65qGoWNTNz3zinCeGei2mFg9Mvs3txXtPGn /tmp/live.so -u devnet   # then cmp: equal up to the build's length
+cargo build-sbf --tools-version v1.58 --arch v3 -- --locked   # the 3.x solana cli cannot read a v3 file
 ```
+
+A deploy is checked with `solana program dump` and a byte compare: equal up to the build's length.
 
 `roulette-ops where` compares the build with what basenet, the TEE and the public rollup report.
 The TEE's reported hash can lag the code it runs after an upgrade: a real bet is the proof.
@@ -266,10 +262,9 @@ cargo run -- sync-analytics-permission   # admin: analytics permission back to t
 cargo run -- upgrade-permissions [player]                                 # anyone
 ```
 
-Devnet unless `--mainnet`; the TEE unless `--public`; the admin key is `--keypair`,
-`$CASINO_ADMIN_KEYPAIR` or the cluster's own in the keys folder (`$KEYS_DIR`, else `~/keys`): devnet's `devk…`, mainnet's `casino_admin`.
-`play` plays as the test player (`casino_test_player.json` in the keys folder, one wallet for every
-game, sent what a run is short of by the admin on devnet) unless `--wallet` names another keypair;
+Devnet unless `--mainnet`; the TEE unless `--public`; the admin key is `--keypair`
+or `$CASINO_ADMIN_KEYPAIR`. `play` plays as a persistent test player (one wallet for every game,
+sent what a run is short of by the admin on devnet) unless `--wallet` names another keypair;
 `--close` closes its ledger, and `reclaim` sends its SOL back to the admin. `--spots n` bets n
 straight-ups at the minimum (16 fills a spin); `--at` bets at that unix second without looking at
 the wheel, so several wallets can be timed into one round (six processes started together do not
