@@ -4,7 +4,7 @@ use casino_core::{pda, CoreError};
 
 use crate::error::GameError;
 use crate::utils::payout;
-use crate::utils::receipt::{self, Request};
+use casino_core::request::{self, Request};
 
 /// Prices the landed spin and asks the vault to pay it: what a player's client sends for a spin
 /// the house's own payout (`PaySpin`) has not collected. With the ball down there is nothing left
@@ -22,7 +22,7 @@ impl RequestCollect {
     pub fn process(&self, request: &Request, spin_account: &AccountInfo) -> ProgramResult {
         // A win may open a new token slot on the player's ledger; the vault needs the owner's
         // consent for that, which is the wallet signing here.
-        request.check()?;
+        request.check::<crate::Roulette>()?;
         pda::validate(&crate::ID, spin_account, &[b"spin", request.user.address().as_ref()])?;
 
         let Some(landed) = payout::landed(spin_account)? else {
@@ -34,7 +34,7 @@ impl RequestCollect {
 
         // A loss is an empty receipt: the settle moves nothing and still calls back, which marks
         // the spin collected.
-        let movements = if landed.amount > 0 { vec![receipt::to_player(&landed.mint, landed.amount)] } else { vec![] };
-        request.open(crate::RouletteInstruction::RESOLVE_COLLECT, &[], &movements)
+        let movements = if landed.amount > 0 { vec![request::to_player(&landed.mint, landed.amount)] } else { vec![] };
+        request.open::<crate::Roulette>(crate::RouletteInstruction::RESOLVE_COLLECT, &[], &movements)
     }
 }

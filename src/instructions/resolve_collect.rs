@@ -4,8 +4,10 @@ use casino_core::magicblock::{MAGIC_CONTEXT_ID, MAGIC_PROGRAM_ID};
 use casino_core::{pda, CoreError};
 
 use crate::constants::ANALYTICS;
-use crate::utils::accounts::require;
-use crate::utils::{payout, receipt};
+use casino_core::guard;
+use casino_core::request;
+
+use crate::utils::payout;
 
 /// The vault's settle callback for a `RequestCollect`: the payout has moved (or there was none),
 /// so the spin is collected and free for the next bet. The result stays on it until then.
@@ -33,8 +35,8 @@ impl ResolveCollect {
         analytics_account: &AccountInfo,
         rest: &[AccountInfo],
     ) -> ProgramResult {
-        receipt::settled(vault_authority, house, ephemeral_vault)?;
-        require(analytics_account, &ANALYTICS)?;
+        request::settled::<crate::Roulette>(vault_authority, house, ephemeral_vault)?;
+        guard::require(analytics_account, &ANALYTICS)?;
         pda::validate(&crate::ID, spin_account, &[b"spin", self.human.as_ref()])?;
 
         // Still `Rolled`: a second settle in the same slot finds the spin collected and dies

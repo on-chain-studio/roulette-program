@@ -5,16 +5,20 @@ use casino_core::observe::{self, Observable};
 use casino_core::referral::{self, Referral, Referrer};
 use casino_core::{pda, permission, CoreError};
 
-use crate::constants::{spin_members, ANALYTICS, CONFIG, HOUSE_SEEDS};
+use casino_core::play::{Play, Referred};
+
+use crate::constants::{ANALYTICS, CONFIG, HOUSE_SEEDS};
 use crate::error::GameError;
 use crate::state::analytics::Analytics;
 use crate::state::config::TableConfig;
 use crate::state::spin::{self, Spin, SpinStatus, NO_NUMBER};
 use crate::state::table::{Bettors, Phase, Seated, Table};
 use crate::state::Config;
-use crate::utils::accounts::{require, require_magic_context};
 use crate::utils::layout::{self, PlaceBet};
-use crate::utils::{receipt, round};
+use casino_core::request;
+use casino_core::guard;
+
+use crate::utils::round;
 
 /// The vault's settle callback for a `RequestBet`: the chips are paid for, so they are on the
 /// player's spin, in the table's round, waiting for the table's ball ([`place`]).
@@ -100,10 +104,10 @@ pub(crate) fn place(who: &Placer, placing: Placing, f: &Felt) -> ProgramResult {
     let program_id = &crate::ID;
     let spin_account = f.spin_account;
 
-    receipt::settled(f.vault_authority, f.house, f.ephemeral_vault)?;
-    require(f.config_account, &CONFIG)?;
-    require(f.analytics_account, &ANALYTICS)?;
-    require_magic_context(f.magic_context)?;
+    request::settled::<crate::Roulette>(f.vault_authority, f.house, f.ephemeral_vault)?;
+    guard::require(f.config_account, &CONFIG)?;
+    guard::require(f.analytics_account, &ANALYTICS)?;
+    guard::magic_context(f.magic_context)?;
     let spin_bump = pda::validate(program_id, spin_account, &[b"spin", who.human.as_ref()])?;
     crate::migrations::markers::grow_spin(spin_account, f.house, f.ephemeral_vault, f.magic_program, HOUSE_SEEDS)?;
     let spin_seeds: &[&[u8]] = &[b"spin", who.human.as_ref(), &[spin_bump]];
@@ -245,7 +249,7 @@ pub(crate) fn place(who: &Placer, placing: Placing, f: &Felt) -> ProgramResult {
 
     permission::upgrade_ephemeral(
         program_id, f.permission_program, spin_account, spin_seeds, f.spin_permission,
-        f.house, HOUSE_SEEDS, f.ephemeral_vault, f.magic_program, spin_members(&who.human), MEMBER_READ,
+        f.house, HOUSE_SEEDS, f.ephemeral_vault, f.magic_program, Spin::members(&who.human), MEMBER_READ,
     )?;
 
     // A settle only runs on money that moved, so the books count settled money.

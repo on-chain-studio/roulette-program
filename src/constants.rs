@@ -9,9 +9,6 @@ use casino_core::Casino;
 
 use crate::Roulette;
 
-/// The one key `PlayedEnough` answers: MagicBlock Quests' lookup signs its simulations with it.
-pub const QUEST_VERIFIER: Pubkey = Pubkey::from_str_const("4cd9zCgws9FKUmkLudUnyXzszc5zh71i1LFRerWkwcVr");
-
 /// The casino floor program. It is top-level over spins, so it must be a member of their permission.
 pub const PRIVATE_CASINO: Pubkey = Pubkey::from_str_const("EzQPZpLj8DccG7M7VCyr9kEm4wFLZi6pDGfxrAsLNz6z");
 
@@ -56,12 +53,6 @@ pub const RESULT_SECS: i64 = 5;
 /// never removes someone the table still counts as sitting at it.
 pub const SEATED_IDLE_SECS: i64 = 240;
 
-/// Who may read a spin on the rollup besides the program: the vault, called back over it, the
-/// player, and the casino floor that plays on the player's behalf.
-pub fn spin_members(human: &Pubkey) -> Vec<Pubkey> {
-    permission::ephemeral_members(&[*human, PRIVATE_CASINO])
-}
-
 /// Who a table's two private lists (its bettors, who is seated) name besides the program. The
 /// rollup takes a transaction over a private account only from a top-level program its permission
 /// names, and two others write the lists: the vault, over whose settle a bet lists its spin and
@@ -81,6 +72,12 @@ impl Casino for Roulette {
     const ADMINS: &'static [Pubkey] = &OPS_ONLY;
     const CALLERS: &'static [Pubkey] = &[PRIVATE_CASINO];
     const TREASURIES: &'static [&'static [u8]] = &TREASURIES;
+    type Play = crate::state::spin::Spin;
+    const HOUSE: Pubkey = HOUSE;
+    const HOUSE_BUMP: u8 = HOUSE_BUMP;
+    const HOUSE_SEEDS: &'static [&'static [u8]] = HOUSE_SEEDS;
+    const HOUSE_LEDGER: Pubkey = HOUSE_LEDGER;
+    const ANALYTICS: Pubkey = ANALYTICS;
 }
 
 #[cfg(test)]

@@ -2,12 +2,12 @@ use borsh::{BorshDeserialize, BorshSerialize};
 use bytemuck::Zeroable;
 use casino_core::chain::*;
 use casino_core::Casino;
+use casino_core::guard;
 use roulette_engine::{MAX_BETS, RETURN};
 
 use crate::constants::CONFIG;
 use crate::error::GameError;
 use crate::state::config::*;
-use crate::utils::accounts::require;
 use crate::Roulette;
 
 /// Writes one table of the public shelf: its chip, its limits and the most a spin may pay.
@@ -70,7 +70,7 @@ impl SetTable {
         config_account: &AccountInfo,
     ) -> ProgramResult {
         Roulette::require_admin(admin)?;
-        require(config_account, &CONFIG)?;
+        guard::require(config_account, &CONFIG)?;
         self.validate()?;
 
         let index = self.index as usize;

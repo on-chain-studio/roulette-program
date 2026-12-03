@@ -2,12 +2,17 @@ use bytemuck::{Pod, Zeroable};
 use casino_core::chain::*;
 use casino_core::marker;
 use casino_core::observe::{self, Observable};
+use casino_core::play::{Play, Quested, Referred};
 use casino_core::quests::{self, Quests};
 use casino_core::referral::{self, Referral};
 use roulette_engine::{Wager, MAX_BETS};
 
+use crate::constants::PRIVATE_CASINO;
+use crate::error::GameError;
+use crate::state::analytics::Analytics;
 use crate::state::config::TableConfig;
 use crate::utils::layout::PlaceBet;
+use crate::Roulette;
 
 pub const DISCRIMINATOR: u64 = 3;
 pub const VERSION:       u64 = 1;
@@ -110,11 +115,9 @@ impl Spin {
     /// pending beside it (`referral::CREDIT_SLOT`).
     pub const MARKERS_AT: usize = Self::QUESTS_AT + quests::SIZE;
     pub const PAY_MARK: usize = Self::MARKERS_AT;
-    pub const LINK_MARK: usize = Self::PAY_MARK + marker::SIZE;
-    pub const CREDIT_MARK: usize = Self::LINK_MARK + marker::SIZE;
 
     /// The size of every spin account.
-    pub const ACCOUNT_SIZE: usize = Self::CREDIT_MARK + referral::CREDIT_SLOT + observe::SIZE;
+    pub const ACCOUNT_SIZE: usize = <Self as Referred>::CREDIT_MARK + referral::CREDIT_SLOT + observe::SIZE;
 
     pub fn wagers(&self) -> impl Iterator<Item = Wager> + '_ {
         self.bets[..(self.count as usize).min(MAX_BETS)].iter().map(Bet::wager)
@@ -206,23 +209,6 @@ impl Spin {
         Ok(())
     }
 
-    /// The player's referral section.
-    pub fn referral(account: &AccountInfo) -> Option<Referral> {
-        Self::sized(account).ok()?;
-        Referral::read(&account.try_borrow().ok()?, Self::REFERRAL_AT)
-    }
-
-    pub fn write_referral(account: &AccountInfo, section: &Referral) -> ProgramResult {
-        Self::sized(account)?;
-        section.write(&mut account.try_borrow_mut_data()?, Self::REFERRAL_AT)
-    }
-
-    /// The player's quests section: nothing played, on a spin just created.
-    pub fn quests(account: &AccountInfo) -> Option<Quests> {
-        Self::sized(account).ok()?;
-        Quests::read(&account.try_borrow().ok()?, Self::QUESTS_AT)
-    }
-
     /// The floor's view of this spin.
     pub fn observable(account: &AccountInfo) -> Option<Observable> {
         Self::sized(account).ok()?;
@@ -260,5 +246,60 @@ impl Spin {
             at += observe::BET_SIZE;
         }
         bet
+    }
+}
+
+impl Play for Spin {
+    type Game = Roulette;
+    const SEED: &'static [u8] = b"spin";
+
+    /// The player, and the casino floor that plays on the player's behalf.
+    fn members(human: &Pubkey) -> Vec<Pubkey> {
+        casino_core::permission::ephemeral_members(&[*human, PRIVATE_CASINO])
+    }
+
+    fn owner(account: &AccountInfo) -> Result<[u8; 32], ProgramError> {
+        Ok(Self::load(account)?.user)
+    }
+}
+
+impl Quested for Spin {
+    const NOT_PLAYED: u32 = GameError::NotPlayed as u32;
+
+    /// Nothing played, on a spin just created.
+    fn quests(account: &AccountInfo) -> Option<Quests> {
+        Self::sized(account).ok()?;
+        Quests::read(&account.try_borrow().ok()?, Self::QUESTS_AT)
+    }
+}
+
+impl Referred for Spin {
+    const LINK_MARK: usize = Self::PAY_MARK + marker::SIZE;
+    const CREDIT_MARK: usize = Self::LINK_MARK + marker::SIZE;
+    const LINK: u64 = crate::RouletteInstruction::LINK_REFERRAL;
+    const CREDIT: u64 = crate::RouletteInstruction::CREDIT_REFERRAL;
+    const PAY: u64 = crate::RouletteInstruction::PAY_REFERRAL;
+
+    /// A spin has one size, so every spin is at the current layout.
+    fn current(account: &AccountInfo) -> bool {
+        Self::load(account).is_ok()
+    }
+
+    fn exists(account: &AccountInfo) -> bool {
+        Self::current(account)
+    }
+
+    fn referral(account: &AccountInfo) -> Option<Referral> {
+        Self::sized(account).ok()?;
+        Referral::read(&account.try_borrow().ok()?, Self::REFERRAL_AT)
+    }
+
+    fn write_referral(account: &AccountInfo, section: &Referral) -> ProgramResult {
+        Self::sized(account)?;
+        section.write(&mut account.try_borrow_mut_data()?, Self::REFERRAL_AT)
+    }
+
+    fn counters<'a>(analytics: &AccountInfo) -> Option<&'a mut referral::Counters> {
+        Analytics::referrals(analytics)
     }
 }

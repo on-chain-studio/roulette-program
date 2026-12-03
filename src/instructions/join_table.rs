@@ -1,11 +1,11 @@
 use borsh::{BorshDeserialize, BorshSerialize};
 use casino_core::chain::*;
 use casino_core::magicblock::EPHEMERAL_VAULT_ID;
+use casino_core::guard;
 
 use crate::constants::{CONFIG, HOUSE};
 use crate::state::table::{Bettors, Seated, Table};
 use crate::state::Config;
-use crate::utils::accounts::{require, require_acts_for, require_magic_context};
 use crate::utils::round;
 
 /// A player sits down at a table, or says they are still there. The wheel rolls while anyone is
@@ -26,7 +26,7 @@ pub struct JoinTable {
 impl JoinTable {
     #[inline(always)]
     pub fn process(&self, signer: &AccountInfo, user: &AccountInfo, session_store: &AccountInfo, wheel: &Wheel) -> ProgramResult {
-        require_acts_for(signer, user, session_store)?;
+        guard::acts_for::<crate::Roulette>(signer, user, session_store)?;
         wheel.seat(self.table_id, &user.address().to_bytes())
     }
 }
@@ -54,10 +54,10 @@ impl Wheel<'_> {
     /// Seats `player` at table `table_id`, or refreshes them, and starts the wheel if it stands
     /// still.
     pub fn seat(&self, table_id: u64, player: &[u8; 32]) -> ProgramResult {
-        require(self.config_account, &CONFIG)?;
-        require(self.house, &HOUSE)?;
-        require(self.ephemeral_vault, &EPHEMERAL_VAULT_ID)?;
-        require_magic_context(self.magic_context)?;
+        guard::require(self.config_account, &CONFIG)?;
+        guard::require(self.house, &HOUSE)?;
+        guard::require(self.ephemeral_vault, &EPHEMERAL_VAULT_ID)?;
+        guard::magic_context(self.magic_context)?;
         // Only a table on the shelf.
         Config::item(self.config_account, table_id)?;
         round::make_wheel(

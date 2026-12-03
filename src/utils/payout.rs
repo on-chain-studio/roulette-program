@@ -4,7 +4,7 @@
 use casino_core::chain::*;
 use casino_core::{observe, quests};
 
-use crate::instructions::credit_referral::credit_stake;
+use crate::utils::referral::credit_stake;
 use crate::state::analytics::Analytics;
 use crate::state::spin::{Spin, SpinStatus};
 

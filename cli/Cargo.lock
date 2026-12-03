@@ -754,7 +754,7 @@ dependencies = [
 [[package]]
 name = "casino-core"
 version = "0.1.0"
-source = "git+ssh://git@github.com/on-chain-studio/casino-core.git#a6c1b61d56c97f784a77da82d5bdec06c6d0462b"
+source = "git+ssh://git@github.com/on-chain-studio/casino-core.git#82fdfd189f9a31fc0c664c0a470de744b13e281d"
 dependencies = [
  "borsh",
  "bytemuck",
@@ -767,7 +767,7 @@ dependencies = [
 [[package]]
 name = "casino-ops"
 version = "0.1.0"
-source = "git+ssh://git@github.com/on-chain-studio/casino-ops.git#03ca24760071922a5cf909ceab5dd5e7f2a1ed71"
+source = "git+ssh://git@github.com/on-chain-studio/casino-ops.git#c224de4c58618c729a910d1c9a00b6f4759fc269"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -6124,7 +6124,7 @@ dependencies = [
 [[package]]
 name = "solarium"
 version = "0.1.0"
-source = "git+https://github.com/sensorial-systems/solarium?rev=85f77a6ac12ea26a65b5e950a0f463e898399939#85f77a6ac12ea26a65b5e950a0f463e898399939"
+source = "git+https://github.com/on-chain-studio/solarium?rev=7c43588d5801fd46e491d4322688cef668a6d298#7c43588d5801fd46e491d4322688cef668a6d298"
 dependencies = [
  "borsh",
  "sha2 0.10.9",
@@ -6135,7 +6135,7 @@ dependencies = [
 [[package]]
 name = "solarium-client"
 version = "0.1.0"
-source = "git+https://github.com/sensorial-systems/solarium?rev=85f77a6ac12ea26a65b5e950a0f463e898399939#85f77a6ac12ea26a65b5e950a0f463e898399939"
+source = "git+https://github.com/on-chain-studio/solarium?rev=7c43588d5801fd46e491d4322688cef668a6d298#7c43588d5801fd46e491d4322688cef668a6d298"
 dependencies = [
  "async-trait",
  "futures",
@@ -6155,7 +6155,7 @@ dependencies = [
 [[package]]
 name = "solarium-macros"
 version = "0.1.0"
-source = "git+https://github.com/sensorial-systems/solarium?rev=85f77a6ac12ea26a65b5e950a0f463e898399939#85f77a6ac12ea26a65b5e950a0f463e898399939"
+source = "git+https://github.com/on-chain-studio/solarium?rev=7c43588d5801fd46e491d4322688cef668a6d298#7c43588d5801fd46e491d4322688cef668a6d298"
 dependencies = [
  "anchor-lang-idl-spec",
  "anyhow",
@@ -6173,7 +6173,7 @@ dependencies = [
 [[package]]
 name = "solarium-program"
 version = "0.1.0"
-source = "git+https://github.com/sensorial-systems/solarium?rev=85f77a6ac12ea26a65b5e950a0f463e898399939#85f77a6ac12ea26a65b5e950a0f463e898399939"
+source = "git+https://github.com/on-chain-studio/solarium?rev=7c43588d5801fd46e491d4322688cef668a6d298#7c43588d5801fd46e491d4322688cef668a6d298"
 dependencies = [
  "pinocchio",
  "pinocchio-system",
@@ -6191,7 +6191,7 @@ dependencies = [
 [[package]]
 name = "solarium-rust-client-generator"
 version = "0.1.0"
-source = "git+https://github.com/sensorial-systems/solarium?rev=85f77a6ac12ea26a65b5e950a0f463e898399939#85f77a6ac12ea26a65b5e950a0f463e898399939"
+source = "git+https://github.com/on-chain-studio/solarium?rev=7c43588d5801fd46e491d4322688cef668a6d298#7c43588d5801fd46e491d4322688cef668a6d298"
 dependencies = [
  "ligen",
  "ligen-rust",
@@ -6203,13 +6203,14 @@ dependencies = [
 [[package]]
 name = "solarium-workspace"
 version = "0.1.0"
-source = "git+https://github.com/sensorial-systems/solarium?rev=85f77a6ac12ea26a65b5e950a0f463e898399939#85f77a6ac12ea26a65b5e950a0f463e898399939"
+source = "git+https://github.com/on-chain-studio/solarium?rev=7c43588d5801fd46e491d4322688cef668a6d298#7c43588d5801fd46e491d4322688cef668a6d298"
 dependencies = [
  "anchor-lang-idl-spec",
  "anyhow",
  "ligen",
  "ligen-anchor",
  "ligen-rust",
+ "quote",
  "serde_json",
  "solana-keypair",
  "solana-pubkey 4.4.0",

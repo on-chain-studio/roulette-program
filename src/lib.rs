@@ -31,11 +31,12 @@ use solarium_program::{Account, Remaining, Signer};
 
 // Public, so a client generated from the block below finds its argument types where it names them.
 pub use casino_core::admin::*;
+pub use casino_core::play::{ClaimReferral, CreditReferral, LinkReferral, PayReferral, PlayedEnough, UpgradePermissions};
 pub use crate::instructions::*;
 
 use crate::instructions::join_table::Wheel;
 use crate::instructions::resolve_bet::Felt;
-use crate::utils::receipt::Request;
+use casino_core::request::Request;
 
 pub mod constants;
 pub mod migrations {
@@ -53,7 +54,6 @@ pub mod instructions {
     pub mod request_collect;
     pub mod resolve_collect;
 
-    pub mod upgrade_permissions;
 
     pub mod tick;
     pub mod callback_round;
@@ -61,11 +61,6 @@ pub mod instructions {
     pub mod leave_table;
     pub mod set_layout;
     pub mod pay_spin;
-    pub mod credit_referral;
-    pub mod link_referral;
-    pub mod claim_referral;
-    pub mod pay_referral;
-    pub mod played_enough;
 }
 
 pub mod state;
@@ -74,7 +69,7 @@ pub mod utils {
     pub mod accounts;
     pub mod layout;
     pub mod payout;
-    pub mod receipt;
+    pub mod referral;
     pub mod round;
 }
 
@@ -96,7 +91,20 @@ fn views(rest: &Remaining) -> Vec<casino_core::chain::AccountInfo> {
     rest.iter().map(|account| *account.as_view()).collect()
 }
 
-#[program(id = "roULPZup65qGoWNTNz3zinCeGei2mFg9Mvs3txXtPGn")]
+#[program(
+    id = "roULPZup65qGoWNTNz3zinCeGei2mFg9Mvs3txXtPGn",
+    include(
+        "casino-core/instructions/admin.rs",
+        delegate = 2, undelegate = 3, request_undelegation = 4, open_ledger = 8,
+        delegate_treasury = 9, undelegate_treasury = 10, close_ledger = 11, authorize_treasury = 12,
+        set_privacy = 13, withdraw_house = 14, add_caller = 22, sync_analytics_permission = 24,
+    ),
+    include(
+        "casino-core/instructions/play.rs",
+        upgrade_permissions = 23, played_enough = 41, credit_referral = 37, link_referral = 38,
+        claim_referral = 39, pay_referral = 40,
+    ),
+)]
 impl Roulette {
     #[instruction(discriminator = 1)]
     pub fn initialize<'a>(
@@ -116,51 +124,8 @@ impl Roulette {
         )?)
     }
 
-    #[instruction(discriminator = 2)]
-    pub fn delegate<'a>(
-        &self,
-        payer: &Signer<'a>,
-        pda: &mut Account<'a>,
-        owner_program: &Account<'a>,
-        buffer: &mut Account<'a>,
-        delegation_record: &mut Account<'a>,
-        delegation_metadata: &mut Account<'a>,
-        delegation_program: &Account<'a>,
-        system_program: &Account<'a>,
-        args: delegation::Delegate,
-    ) -> Result<()> {
-        Ok(args.process::<Roulette>(
-            payer.info.as_view(), pda.info.as_view(), owner_program.info.as_view(), buffer.info.as_view(), delegation_record.info.as_view(),
-            delegation_metadata.info.as_view(), delegation_program.info.as_view(), system_program.info.as_view(),
-        )?)
-    }
 
-    /// Called by the delegation program, by its own fixed tag.
-    #[instruction(discriminator = 3, alias = "global:process_undelegation")]
-    pub fn undelegate<'a>(
-        &self,
-        delegated_pda: &mut Account<'a>,
-        buffer: &mut Account<'a>,
-        payer: &mut Account<'a>,
-        system_program: &Account<'a>,
-        args: delegation::Undelegate,
-    ) -> Result<()> {
-        Ok(args.process::<Roulette>(delegated_pda.info.as_view(), buffer.info.as_view(), payer.info.as_view(), system_program.info.as_view())?)
-    }
 
-    #[instruction(discriminator = 4)]
-    pub fn request_undelegation<'a>(
-        &self,
-        payer: &Signer<'a>,
-        pda: &mut Account<'a>,
-        magic_context: &mut Account<'a>,
-        magic_program: &Account<'a>,
-        fees_vault: &mut Account<'a>,
-    ) -> Result<()> {
-        Ok(delegation::RequestUndelegation.process::<Roulette>(
-            payer.info.as_view(), pda.info.as_view(), magic_context.info.as_view(), magic_program.info.as_view(), fees_vault.info.as_view(),
-        )?)
-    }
 
     #[instruction(discriminator = 5)]
     pub fn set_table<'a>(
@@ -202,115 +167,11 @@ impl Roulette {
         )?)
     }
 
-    #[instruction(discriminator = 8)]
-    pub fn open_ledger<'a>(
-        &self,
-        admin: &Signer<'a>,
-        treasury: &mut Account<'a>,
-        ledger: &mut Account<'a>,
-        permission: &mut Account<'a>,
-        permission_program: &Account<'a>,
-        vault_program: &Account<'a>,
-        system_program: &Account<'a>,
-        args: open_ledger::OpenLedger,
-    ) -> Result<()> {
-        Ok(args.process::<Roulette>(
-            admin.info.as_view(), treasury.info.as_view(), ledger.info.as_view(), permission.info.as_view(), permission_program.info.as_view(),
-            vault_program.info.as_view(), system_program.info.as_view(),
-        )?)
-    }
 
-    #[instruction(discriminator = 9)]
-    pub fn delegate_treasury<'a>(
-        &self,
-        admin: &Signer<'a>,
-        treasury: &mut Account<'a>,
-        buffer: &mut Account<'a>,
-        delegation_record: &mut Account<'a>,
-        delegation_metadata: &mut Account<'a>,
-        ledger: &mut Account<'a>,
-        vault_program: &Account<'a>,
-        delegation_program: &Account<'a>,
-        system_program: &Account<'a>,
-        args: delegate_treasury::DelegateTreasury,
-    ) -> Result<()> {
-        Ok(args.process::<Roulette>(
-            admin.info.as_view(), treasury.info.as_view(), buffer.info.as_view(), delegation_record.info.as_view(),
-            delegation_metadata.info.as_view(), ledger.info.as_view(), vault_program.info.as_view(), delegation_program.info.as_view(),
-            system_program.info.as_view(),
-        )?)
-    }
 
-    #[instruction(discriminator = 10)]
-    pub fn undelegate_treasury<'a>(
-        &self,
-        admin: &Signer<'a>,
-        treasury: &mut Account<'a>,
-        ledger: &mut Account<'a>,
-        vault_program: &Account<'a>,
-        magic_program: &Account<'a>,
-        magic_context: &mut Account<'a>,
-        fees_vault: &mut Account<'a>,
-        args: undelegate_treasury::UndelegateTreasury,
-    ) -> Result<()> {
-        Ok(args.process::<Roulette>(
-            admin.info.as_view(), treasury.info.as_view(), ledger.info.as_view(), vault_program.info.as_view(), magic_program.info.as_view(),
-            magic_context.info.as_view(), fees_vault.info.as_view(),
-        )?)
-    }
 
-    /// Takes a (reserve token, treasury token) pair per non-zero mint after the named accounts.
-    #[instruction(discriminator = 11)]
-    pub fn close_ledger<'a>(
-        &self,
-        admin: &Signer<'a>,
-        treasury: &mut Account<'a>,
-        ledger: &mut Account<'a>,
-        reserve: &mut Account<'a>,
-        permission: &mut Account<'a>,
-        permission_program: &Account<'a>,
-        vault_program: &Account<'a>,
-        token_program: &Account<'a>,
-        system_program: &Account<'a>,
-        token_accounts: &Remaining<'a>,
-        args: close_ledger::CloseLedger,
-    ) -> Result<()> {
-        Ok(args.process::<Roulette>(
-            admin.info.as_view(), treasury.info.as_view(), ledger.info.as_view(), reserve.info.as_view(), permission.info.as_view(),
-            permission_program.info.as_view(), vault_program.info.as_view(), token_program.info.as_view(), system_program.info.as_view(),
-            &token_accounts.iter().map(|account| *account.as_view()).collect::<Vec<_>>(),
-        )?)
-    }
 
-    #[instruction(discriminator = 12)]
-    pub fn authorize_treasury<'a>(
-        &self,
-        admin: &Signer<'a>,
-        treasury: &mut Account<'a>,
-        ledger: &mut Account<'a>,
-        vault_program: &Account<'a>,
-        args: authorize_treasury::AuthorizeTreasury,
-    ) -> Result<()> {
-        Ok(args.process::<Roulette>(admin.info.as_view(), treasury.info.as_view(), ledger.info.as_view(), vault_program.info.as_view())?)
-    }
 
-    #[instruction(discriminator = 13)]
-    pub fn set_privacy<'a>(
-        &self,
-        admin: &Signer<'a>,
-        treasury: &mut Account<'a>,
-        ledger: &mut Account<'a>,
-        permission: &mut Account<'a>,
-        permission_program: &Account<'a>,
-        vault_program: &Account<'a>,
-        system_program: &Account<'a>,
-        args: set_privacy::SetPrivacy,
-    ) -> Result<()> {
-        Ok(args.process::<Roulette>(
-            admin.info.as_view(), treasury.info.as_view(), ledger.info.as_view(), permission.info.as_view(), permission_program.info.as_view(),
-            vault_program.info.as_view(), system_program.info.as_view(),
-        )?)
-    }
 
     /// Answered with nothing, whatever the accounts: the callback of a house withdrawal's
     /// receipt, which has nothing left to do once the vault has moved the value.
@@ -319,25 +180,6 @@ impl Roulette {
         Ok(())
     }
 
-    #[instruction(discriminator = 14)]
-    #[allow(clippy::too_many_arguments)]
-    pub fn withdraw_house<'a>(
-        &self,
-        admin: &Signer<'a>,
-        house: &mut Account<'a>,
-        house_ledger: &mut Account<'a>,
-        receipt: &mut Account<'a>,
-        ephemeral_vault: &mut Account<'a>,
-        magic_program: &Account<'a>,
-        vault_program: &Account<'a>,
-        magic_context: &mut Account<'a>,
-        args: withdraw_house::WithdrawHouse,
-    ) -> Result<()> {
-        Ok(args.process::<Roulette>(
-            admin.info.as_view(), house.info.as_view(), house_ledger.info.as_view(), receipt.info.as_view(),
-            ephemeral_vault.info.as_view(), magic_program.info.as_view(), vault_program.info.as_view(), magic_context.info.as_view(),
-        )?)
-    }
 
     #[instruction(discriminator = 16)]
     pub fn request_bet<'a>(
@@ -446,56 +288,8 @@ impl Roulette {
         )?)
     }
 
-    /// Admin: adds a caller to a treasury ledger's permission, or to the permission of one of this
-    /// program's own PDAs, keeping every member it has. `casino-core`'s, as on the other games.
-    #[instruction(discriminator = 22)]
-    pub fn add_caller<'a>(
-        &self,
-        admin: &Signer<'a>,
-        owner: &Account<'a>,
-        account: &Account<'a>,
-        permission: &mut Account<'a>,
-        permission_program: &Account<'a>,
-        vault_program: &Account<'a>,
-        args: AddCaller,
-    ) -> Result<()> {
-        Ok(args.process::<Roulette>(
-            admin.info.as_view(), owner.info.as_view(), account.info.as_view(), permission.info.as_view(),
-            permission_program.info.as_view(), vault_program.info.as_view(),
-        )?)
-    }
 
-    /// Permissionless: brings a spin's permission up to the members the program names.
-    #[instruction(discriminator = 23)]
-    pub fn upgrade_permissions<'a>(
-        &self,
-        user: &Account<'a>,
-        spin: &Account<'a>,
-        spin_permission: &mut Account<'a>,
-        house: &mut Account<'a>,
-        ephemeral_vault: &mut Account<'a>,
-        magic_program: &Account<'a>,
-        permission_program: &Account<'a>,
-    ) -> Result<()> {
-        Ok(upgrade_permissions::UpgradePermissions.process(
-            user.info.as_view(), spin.info.as_view(), spin_permission.info.as_view(), house.info.as_view(),
-            ephemeral_vault.info.as_view(), magic_program.info.as_view(), permission_program.info.as_view(),
-        )?)
-    }
 
-    /// Admin: rewrites the analytics permission to exactly the members the program names.
-    #[instruction(discriminator = 24)]
-    pub fn sync_analytics_permission<'a>(
-        &self,
-        admin: &Signer<'a>,
-        analytics: &Account<'a>,
-        permission: &mut Account<'a>,
-        permission_program: &Account<'a>,
-    ) -> Result<()> {
-        Ok(sync_analytics_permission::SyncAnalyticsPermission.process::<Roulette>(
-            admin.info.as_view(), analytics.info.as_view(), permission.info.as_view(), permission_program.info.as_view(),
-        )?)
-    }
 
     /// The round's own task, known by the marker on the bettors' list: at the betting deadline it
     /// closes the betting, asks the VRF for the ball, once, and schedules the result's end; at the
@@ -675,84 +469,8 @@ impl Roulette {
         })?)
     }
 
-    /// The house's task crediting a referrer their cut of a paid-out spin's stake, linking the
-    /// player first when it carries their spin.
-    #[instruction(discriminator = 37)]
-    #[allow(clippy::too_many_arguments)]
-    pub fn credit_referral<'a>(
-        &self,
-        house: &mut Account<'a>,
-        spin: &mut Account<'a>,
-        analytics: &mut Account<'a>,
-        ephemeral_vault: &mut Account<'a>,
-        magic_program: &Account<'a>,
-        player: &mut Account<'a>,
-        args: credit_referral::CreditReferral,
-    ) -> Result<()> {
-        Ok(args.process(
-            house.info.as_view(), spin.info.as_view(), analytics.info.as_view(),
-            ephemeral_vault.info.as_view(), magic_program.info.as_view(), player.info.as_view(),
-        )?)
-    }
 
-    /// The house's task finding the referrer behind a code an unlinked player's bet named.
-    #[instruction(discriminator = 38)]
-    #[allow(clippy::too_many_arguments)]
-    pub fn link_referral<'a>(
-        &self,
-        house: &mut Account<'a>,
-        code: &Account<'a>,
-        spin: &mut Account<'a>,
-        magic_context: &mut Account<'a>,
-        magic_program: &Account<'a>,
-        args: link_referral::LinkReferral,
-    ) -> Result<()> {
-        Ok(args.process(
-            house.info.as_view(), code.info.as_view(), spin.info.as_view(),
-            magic_context.info.as_view(), magic_program.info.as_view(),
-        )?)
-    }
 
-    /// Asks the house to pay a referrer what they are owed. Anyone may send it.
-    #[instruction(discriminator = 39)]
-    pub fn claim_referral<'a>(
-        &self,
-        claimer: &Signer<'a>,
-        user: &Account<'a>,
-        house: &mut Account<'a>,
-        spin: &Account<'a>,
-        magic_context: &mut Account<'a>,
-        magic_program: &Account<'a>,
-    ) -> Result<()> {
-        Ok(claim_referral::ClaimReferral.process(
-            claimer.info.as_view(), user.info.as_view(), house.info.as_view(), spin.info.as_view(),
-            magic_context.info.as_view(), magic_program.info.as_view(),
-        )?)
-    }
 
-    /// The house's task paying a referrer what they are owed, into their own ledger.
-    #[instruction(discriminator = 40)]
-    #[allow(clippy::too_many_arguments)]
-    pub fn pay_referral<'a>(
-        &self,
-        house: &mut Account<'a>,
-        house_ledger: &mut Account<'a>,
-        spin: &mut Account<'a>,
-        player_ledger: &mut Account<'a>,
-        vault_program: &Account<'a>,
-        analytics: &mut Account<'a>,
-    ) -> Result<()> {
-        Ok(pay_referral::PayReferral.process(
-            house.info.as_view(), house_ledger.info.as_view(), spin.info.as_view(),
-            player_ledger.info.as_view(), vault_program.info.as_view(), analytics.info.as_view(),
-        )?)
-    }
 
-    /// MagicBlock Quests' lookup: has this wallet had at least so many bets ride a ball, on at
-    /// least so many days of this week? Simulated on the TEE by the quest verifier key only;
-    /// success means yes, `NotPlayed` no.
-    #[instruction(discriminator = 41)]
-    pub fn played_enough<'a>(&self, verifier: &Signer<'a>, spin: &Account<'a>, args: played_enough::PlayedEnough) -> Result<()> {
-        Ok(args.process(verifier.info.as_view(), spin.info.as_view())?)
-    }
 }

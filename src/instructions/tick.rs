@@ -1,10 +1,10 @@
 use borsh::{BorshDeserialize, BorshSerialize};
 use casino_core::chain::*;
 use casino_core::{marker, pda, vrf};
+use casino_core::guard;
 
 use crate::constants::{HOUSE, HOUSE_SEEDS, IDENTITY, IDENTITY_BUMP, RESULT_SECS, SPIN_SECS};
 use crate::state::table::{Bettors, Phase, Seated, Table};
-use crate::utils::accounts::{require, require_magic_context};
 use crate::utils::round;
 
 /// The table's round running itself, fired at its deadlines and nowhere between: the round's one
@@ -53,9 +53,9 @@ impl Tick {
         seated_account: &AccountInfo,
     ) -> ProgramResult {
         let program_id = &crate::ID;
-        require(house, &HOUSE)?;
-        require(identity, &IDENTITY)?;
-        require_magic_context(magic_context)?;
+        guard::require(house, &HOUSE)?;
+        guard::require(identity, &IDENTITY)?;
+        guard::magic_context(magic_context)?;
 
         let t = Table::load_mut(table_account)?;
         let id = Table::seeds(t.id);

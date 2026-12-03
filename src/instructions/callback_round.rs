@@ -2,11 +2,11 @@ use borsh::{BorshDeserialize, BorshSerialize};
 use casino_core::chain::*;
 use casino_core::magicblock::MAGIC_PROGRAM_ID;
 use casino_core::{observe, pda, vrf, CoreError};
+use casino_core::guard;
 
 use crate::constants::{HOUSE, RESULT_SECS, SPIN_SECS};
 use crate::state::spin::{Spin, SpinStatus};
 use crate::state::table::{Bettors, Phase, Table};
-use crate::utils::accounts::{require, require_magic_context};
 use crate::utils::payout::payout;
 use crate::utils::round;
 
@@ -44,9 +44,9 @@ impl CallbackRound {
         let [house, magic_context, magic_program, rest @ ..] = rest else {
             return Err(ProgramError::NotEnoughAccountKeys);
         };
-        require(house, &HOUSE)?;
-        require_magic_context(magic_context)?;
-        require(magic_program, &MAGIC_PROGRAM_ID)?;
+        guard::require(house, &HOUSE)?;
+        guard::magic_context(magic_context)?;
+        guard::require(magic_program, &MAGIC_PROGRAM_ID)?;
         let Some((bettors_account, spins)) = rest.split_last() else {
             return Err(ProgramError::NotEnoughAccountKeys);
         };

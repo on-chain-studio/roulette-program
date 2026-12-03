@@ -8,9 +8,9 @@ use crate::error::GameError;
 use crate::instructions::resolve_bet::{place, Felt, Placer, Placing};
 use crate::state::spin::{Spin, SpinStatus};
 use crate::state::table::Table;
-use crate::utils::accounts::{require, require_acts_for};
 use crate::utils::layout::{self, PlaceBet};
-use crate::utils::receipt::{self, Request};
+use casino_core::request::{self, Request};
+use casino_core::guard;
 use crate::utils::round;
 
 /// "My layout for this round is `bets`": the player's whole layout, not a change to it. One
@@ -61,8 +61,8 @@ impl SetLayout {
     ) -> ProgramResult {
         let program_id = &crate::ID;
         let user = request.user.address();
-        request.check()?;
-        require(config_account, &CONFIG)?;
+        request.check::<crate::Roulette>()?;
+        guard::require(config_account, &CONFIG)?;
         pda::validate(program_id, spin_account, &[b"spin", user.as_ref()])?;
         pda::validate(program_id, table_account, &[b"table", &Table::seeds(self.table_id)])?;
 
@@ -89,7 +89,7 @@ impl SetLayout {
                 // Less on the felt, or the same rearranged, moves nothing from the player, so the
                 // vault proves no consent: the signer must be one who may act for the wallet.
                 if stake <= s.stake {
-                    require_acts_for(request.wallet, request.user, session_store)?;
+                    guard::acts_for::<crate::Roulette>(request.wallet, request.user, session_store)?;
                 }
                 down = s.stake;
             } else if s.status != SpinStatus::Collected as u64 {
@@ -101,12 +101,12 @@ impl SetLayout {
         }
 
         let movements = match stake.cmp(&down) {
-            core::cmp::Ordering::Greater => vec![receipt::to_house(&terms.mint, stake - down)],
-            core::cmp::Ordering::Less => vec![receipt::to_player(&terms.mint, down - stake)],
+            core::cmp::Ordering::Greater => vec![request::to_house(&terms.mint, stake - down)],
+            core::cmp::Ordering::Less => vec![request::to_player(&terms.mint, down - stake)],
             core::cmp::Ordering::Equal => vec![],
         };
         let args = callback_args(self.table_id, self.version, down, &self.bets, &self.referrer)?;
-        request.open(crate::RouletteInstruction::RESOLVE_SET_LAYOUT, &args, &movements)
+        request.open::<crate::Roulette>(crate::RouletteInstruction::RESOLVE_SET_LAYOUT, &args, &movements)
     }
 }
 

@@ -14,8 +14,8 @@ pinocchio = []
 no-entrypoint = []
 
 [dependencies]
-solarium = { git = "https://github.com/sensorial-systems/solarium", rev = "85f77a6ac12ea26a65b5e950a0f463e898399939" }
-solarium-program = { git = "https://github.com/sensorial-systems/solarium", rev = "85f77a6ac12ea26a65b5e950a0f463e898399939", default-features = false, features = [
+solarium = { git = "https://github.com/on-chain-studio/solarium", rev = "7c43588d5801fd46e491d4322688cef668a6d298" }
+solarium-program = { git = "https://github.com/on-chain-studio/solarium", rev = "7c43588d5801fd46e491d4322688cef668a6d298", default-features = false, features = [
     "pinocchio",
 ] }
 pinocchio = { version = "0.11.2", default-features = false, features = [

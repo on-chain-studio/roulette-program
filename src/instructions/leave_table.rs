@@ -1,8 +1,8 @@
 use borsh::{BorshDeserialize, BorshSerialize};
 use casino_core::chain::*;
+use casino_core::guard;
 
 use crate::state::table::Seated;
-use crate::utils::accounts::require_acts_for;
 
 /// A player gets up from a table. A round already open plays out — its bets are paid on its ball
 /// — and once that ball has been on show the wheel stops if nobody is left. Leaving a table one is
@@ -16,7 +16,7 @@ pub struct LeaveTable {
 impl LeaveTable {
     #[inline(always)]
     pub fn process(&self, signer: &AccountInfo, user: &AccountInfo, session_store: &AccountInfo, seated_account: &AccountInfo) -> ProgramResult {
-        require_acts_for(signer, user, session_store)?;
+        guard::acts_for::<crate::Roulette>(signer, user, session_store)?;
         if let Some(seated) = Seated::at(seated_account, self.table_id)? {
             seated.leave(&user.address().to_bytes());
         }

@@ -4,9 +4,9 @@ use casino_core::referral::Referrer;
 
 use crate::constants::CONFIG;
 use crate::state::Config;
-use crate::utils::accounts::require;
 use crate::utils::layout::{self, PlaceBet};
-use crate::utils::receipt::{self, Request};
+use casino_core::request::{self, Request};
+use casino_core::guard;
 
 /// Places chips on the player's spin: a receipt for exactly those chips, player → house. Its
 /// settle, `ResolveBet`, writes them onto `["spin", user]` — a new layout, or, while the round's
@@ -36,13 +36,13 @@ pub fn callback_args(table_id: u64, bets: &[PlaceBet], referrer: &Referrer) -> R
 impl RequestBet {
     #[inline(always)]
     pub fn process(&self, request: &Request, config_account: &AccountInfo) -> ProgramResult {
-        request.check()?;
-        require(config_account, &CONFIG)?;
+        request.check::<crate::Roulette>()?;
+        guard::require(config_account, &CONFIG)?;
 
         let table = Config::item(config_account, self.table_id)?;
         let stake = layout::chips(table, &self.bets)?;
 
         let args = callback_args(self.table_id, &self.bets, &self.referrer)?;
-        request.open(crate::RouletteInstruction::RESOLVE_BET, &args, &[receipt::to_house(&table.mint, stake)])
+        request.open::<crate::Roulette>(crate::RouletteInstruction::RESOLVE_BET, &args, &[request::to_house(&table.mint, stake)])
     }
 }
