@@ -70,7 +70,9 @@ impl Casino for Roulette {
     /// The ops key alone, which is kept private. The dev key is handled like a hot wallet — it
     /// must never move or reprice anything.
     const ADMINS: &'static [Pubkey] = &OPS_ONLY;
-    const CALLERS: &'static [Pubkey] = &[PRIVATE_CASINO];
+    // Mainnet's vault does not know the add-caller instruction yet, so the floor is no caller of
+    // the house ledger here. It stays a reader of the lists and spins.
+    const CALLERS: &'static [Pubkey] = &[];
     const TREASURIES: &'static [&'static [u8]] = &TREASURIES;
     type Play = crate::state::spin::Spin;
     const HOUSE: Pubkey = HOUSE;
