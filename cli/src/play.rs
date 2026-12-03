@@ -85,7 +85,7 @@ impl Round<'_, '_> {
             self.player.receipt(), vault::authority(), config(), house(), spin_of(&user), EPHEMERAL_VAULT, MAGIC_PROGRAM,
             analytics(), permission::address(&spin_of(&user)), PERMISSION_PROGRAM, table_of(table), bettors_of(table),
             permission::address(&bettors_of(table)), MAGIC_CONTEXT, [],
-            ResolveBet { human: user, table_id: table, bets, referrer: self.referrer() },
+            ResolveBet { human: user, table_id: table, consenter: session, bets, referrer: self.referrer() },
         ))?;
         self.player.play(&self.at, &[request, self.player.settle::<Roulette>(resolve)]).await?;
         Ok(())
@@ -111,7 +111,7 @@ impl Round<'_, '_> {
             self.player.receipt(), vault::authority(), config(), house(), spin_of(&user), EPHEMERAL_VAULT, MAGIC_PROGRAM,
             analytics(), permission::address(&spin_of(&user)), PERMISSION_PROGRAM, table_of(table), bettors_of(table),
             permission::address(&bettors_of(table)), MAGIC_CONTEXT, [seated],
-            ResolveSetLayout { human: user, table_id: table, version, down: 0, bets, referrer: self.referrer() },
+            ResolveSetLayout { human: user, table_id: table, version, down: 0, consenter: session, bets, referrer: self.referrer() },
         ))?;
         self.player.play(&self.at, &[join, request, self.player.settle::<Roulette>(resolve)]).await?;
         Ok(())

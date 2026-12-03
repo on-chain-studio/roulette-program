@@ -68,8 +68,9 @@ pub struct Spin {
     pub discriminator: u64,
     pub version:       u64,
     pub user:          [u8; 32],
-    /// Always zero. It once held the key that signed the bet; no key is kept on a spin.
-    pub _unused:       [u8; 32],
+    /// The key that last proved it may act for this user: the one that signed the round's bet
+    /// or layout. It stays good for that round (`casino_core::guard::acts_for`).
+    pub consenter:     [u8; 32],
     pub table_id:      u64,
     pub status:        u64,
     /// Counts the bets this account has carried: one per round bet in, whatever chips join it.

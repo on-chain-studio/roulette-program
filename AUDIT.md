@@ -78,7 +78,7 @@ name the vault and the floor, and a referred bet linked, credited and paid on th
 
 The game has no floor surface since 2026-12-02: no station on a settle, no publish scheduled, no
 floor-only seating (`SeatPlayer`, `UnseatPlayer`, `RefreshPlayer` retired), and no session key
-kept on a spin or a seat. The floor reads the table and the spin's trailer, and its players use the
+kept on a seat (the spin carries the key that signed its round's bet, since 2026-12-03). The floor reads the table and the spin's trailer, and its players use the
 game's own instructions.
 
 ## Known and kept

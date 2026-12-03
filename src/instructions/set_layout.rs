@@ -39,11 +39,12 @@ pub struct SetLayout {
 }
 
 /// What `ResolveSetLayout` is called back with after the `human` the vault puts first.
-pub fn callback_args(table_id: u64, version: u64, down: u64, bets: &[PlaceBet], referrer: &Referrer) -> Result<Vec<u8>, ProgramError> {
-    let mut args = Vec::with_capacity(8 + 8 + 8 + 4 + bets.len() * 11 + 32);
+pub fn callback_args(table_id: u64, version: u64, down: u64, consenter: &Pubkey, bets: &[PlaceBet], referrer: &Referrer) -> Result<Vec<u8>, ProgramError> {
+    let mut args = Vec::with_capacity(8 + 8 + 8 + 32 + 4 + bets.len() * 11 + 32);
     args.extend_from_slice(&table_id.to_le_bytes());
     args.extend_from_slice(&version.to_le_bytes());
     args.extend_from_slice(&down.to_le_bytes());
+    args.extend_from_slice(consenter.as_ref());
     bets.serialize(&mut args).map_err(|_| ProgramError::InvalidInstructionData)?;
     args.extend_from_slice(referrer.bytes());
     Ok(args)
@@ -87,9 +88,11 @@ impl SetLayout {
                     return Err(GameError::StaleLayout.into());
                 }
                 // Less on the felt, or the same rearranged, moves nothing from the player, so the
-                // vault proves no consent: the signer must be one who may act for the wallet.
+                // vault proves no consent: the signer must be one who may act for the wallet. The
+                // settle writes the key that passes onto the spin, with the layout.
                 if stake <= s.stake {
-                    guard::acts_for::<crate::Roulette>(request.wallet, request.user, session_store)?;
+                    let mut written = s.consenter;
+                    guard::acts_for::<crate::Roulette>(request.wallet, &s.user, &mut written, Some(session_store))?;
                 }
                 down = s.stake;
             } else if s.status != SpinStatus::Collected as u64 {
@@ -105,7 +108,7 @@ impl SetLayout {
             core::cmp::Ordering::Less => vec![request::to_player(&terms.mint, down - stake)],
             core::cmp::Ordering::Equal => vec![],
         };
-        let args = callback_args(self.table_id, self.version, down, &self.bets, &self.referrer)?;
+        let args = callback_args(self.table_id, self.version, down, request.wallet.address(), &self.bets, &self.referrer)?;
         request.open::<crate::Roulette>(crate::RouletteInstruction::RESOLVE_SET_LAYOUT, &args, &movements)
     }
 }
@@ -124,6 +127,9 @@ pub struct ResolveSetLayout {
     pub version:   u64,
     /// The stake the request saw down this round, which the receipt's difference is from.
     pub down:      u64,
+    /// The key that signed the request: proved by the vault where the layout takes more from
+    /// the player, by the request where it does not.
+    pub consenter: Pubkey,
     pub bets:      Vec<PlaceBet>,
     /// The referral code the layout named, if any: read only while the spin is not linked.
     pub referrer:  Referrer,
@@ -133,7 +139,7 @@ impl ResolveSetLayout {
     #[inline(always)]
     pub fn process(&self, felt: &Felt) -> ProgramResult {
         place(
-            &Placer { human: self.human, table_id: self.table_id, referrer: self.referrer.0 },
+            &Placer { human: self.human, table_id: self.table_id, consenter: self.consenter, referrer: self.referrer.0 },
             Placing::Set { bets: &self.bets, version: self.version, down: self.down },
             felt,
         )

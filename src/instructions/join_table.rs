@@ -26,7 +26,8 @@ pub struct JoinTable {
 impl JoinTable {
     #[inline(always)]
     pub fn process(&self, signer: &AccountInfo, user: &AccountInfo, session_store: &AccountInfo, wheel: &Wheel) -> ProgramResult {
-        guard::acts_for::<crate::Roulette>(signer, user, session_store)?;
+        // No spin is named here, so no key is carried: the store is asked each time.
+        guard::acts_for::<crate::Roulette>(signer, &user.address().to_bytes(), &mut [0; 32], Some(session_store))?;
         wheel.seat(self.table_id, &user.address().to_bytes())
     }
 }

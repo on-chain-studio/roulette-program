@@ -25,9 +25,10 @@ pub struct RequestBet {
 
 /// What `ResolveBet` is called back with after the `human` the vault puts first, laid out as its
 /// remaining fields. They ride the receipt so the settle can write them.
-pub fn callback_args(table_id: u64, bets: &[PlaceBet], referrer: &Referrer) -> Result<Vec<u8>, ProgramError> {
-    let mut args = Vec::with_capacity(8 + 4 + bets.len() * 11 + 32);
+pub fn callback_args(table_id: u64, consenter: &Pubkey, bets: &[PlaceBet], referrer: &Referrer) -> Result<Vec<u8>, ProgramError> {
+    let mut args = Vec::with_capacity(8 + 32 + 4 + bets.len() * 11 + 32);
     args.extend_from_slice(&table_id.to_le_bytes());
+    args.extend_from_slice(consenter.as_ref());
     bets.serialize(&mut args).map_err(|_| ProgramError::InvalidInstructionData)?;
     args.extend_from_slice(referrer.bytes());
     Ok(args)
@@ -42,7 +43,7 @@ impl RequestBet {
         let table = Config::item(config_account, self.table_id)?;
         let stake = layout::chips(table, &self.bets)?;
 
-        let args = callback_args(self.table_id, &self.bets, &self.referrer)?;
+        let args = callback_args(self.table_id, request.wallet.address(), &self.bets, &self.referrer)?;
         request.open::<crate::Roulette>(crate::RouletteInstruction::RESOLVE_BET, &args, &[request::to_house(&table.mint, stake)])
     }
 }

@@ -16,7 +16,8 @@ pub struct LeaveTable {
 impl LeaveTable {
     #[inline(always)]
     pub fn process(&self, signer: &AccountInfo, user: &AccountInfo, session_store: &AccountInfo, seated_account: &AccountInfo) -> ProgramResult {
-        guard::acts_for::<crate::Roulette>(signer, user, session_store)?;
+        // No spin is named here, so no key is carried: the store is asked each time.
+        guard::acts_for::<crate::Roulette>(signer, &user.address().to_bytes(), &mut [0; 32], Some(session_store))?;
         if let Some(seated) = Seated::at(seated_account, self.table_id)? {
             seated.leave(&user.address().to_bytes());
         }

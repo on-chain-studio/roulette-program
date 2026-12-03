@@ -27,6 +27,8 @@ use crate::utils::round;
 pub struct ResolveBet {
     pub human:     Pubkey,
     pub table_id:  u64,
+    /// The key that signed the request, which the vault has just proved may act for the player.
+    pub consenter: Pubkey,
     pub bets:      Vec<PlaceBet>,
     /// The referral code the bet named, if any: read only while the spin is not linked.
     pub referrer:  Referrer,
@@ -36,19 +38,20 @@ impl ResolveBet {
     #[inline(always)]
     pub fn process(&self, felt: &Felt) -> ProgramResult {
         place(
-            &Placer { human: self.human, table_id: self.table_id, referrer: self.referrer.0 },
+            &Placer { human: self.human, table_id: self.table_id, consenter: self.consenter, referrer: self.referrer.0 },
             Placing::Add(&self.bets),
             felt,
         )
     }
 }
 
-/// Who places, and at which table. Always the wallet: the key that signed the request is proved
+/// Who places, and at which table. Always the wallet; the key that signed the request is proved
 /// against it — by the vault where the player pays, by the request where they do not — and is
-/// kept nowhere.
+/// written on the spin, good for the round it bet (`casino_core::guard::acts_for`).
 pub(crate) struct Placer {
     pub human:     Pubkey,
     pub table_id:  u64,
+    pub consenter: Pubkey,
     /// A referral code, 32 bytes, as the bet named it.
     pub referrer:  Option<[u8; 32]>,
 }
@@ -198,7 +201,7 @@ pub(crate) fn place(who: &Placer, placing: Placing, f: &Felt) -> ProgramResult {
         s.discriminator = spin::DISCRIMINATOR;
         s.version = spin::VERSION;
         s.user = who.human.to_bytes();
-        s._unused = [0; 32];
+        s.consenter = who.consenter.to_bytes();
         s.table_id = who.table_id;
         s.status = SpinStatus::Bought as u64;
         s.generation = generation;

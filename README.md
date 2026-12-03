@@ -97,11 +97,13 @@ that changed between a `SetLayout`'s request and its settle (`LayoutMoved` 19 �
 the session key's receipts can settle in one transaction); a `RequestBet` in a mint other than the
 round's (`InvalidTable` 4).
 
-**Who may act.** Everything is kept by wallet; no session key is stored anywhere. A request that
-takes from the player has the vault prove the signer against the wallet's session store. One that
-takes nothing — a smaller or rearranged layout, sitting, leaving — names the wallet and its session
-store (`["session", wallet]` at the vault), and the signer must be the wallet or a key the store
-allows this program now (`casino_core::session`), or `Unauthorized` 2.
+**Who may act.** One rule, the same in every game (`casino_core::guard::acts_for`): the wallet;
+the key written on the spin, which is the one that signed the round's bet or layout and stays good
+for that round; or a key the wallet's session store (`["session", wallet]` at the vault) allows
+this program now, which then takes its place on the spin. A request that takes from the player
+has the vault prove the signer against the store. A smaller or rearranged layout takes nothing,
+so the request checks the signer by that rule, or `Unauthorized` 2. Sitting and leaving name no
+spin, so they carry no key: the signer is the wallet or a key the store allows now.
 
 A spin is reused: the bet before must be collected, or be this round's bet. Its generation counts
 one per round bet in.
