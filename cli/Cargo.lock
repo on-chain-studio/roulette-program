@@ -767,7 +767,7 @@ dependencies = [
 [[package]]
 name = "casino-ops"
 version = "0.1.0"
-source = "git+ssh://git@github.com/on-chain-studio/casino-ops.git#198c04444dfa6680e07a1acced87572b62b28fc3"
+source = "git+ssh://git@github.com/on-chain-studio/casino-ops.git#ae933ce78f6b13ade5e0b5241c9198128eb574f6"
 dependencies = [
  "anyhow",
  "base64 0.22.1",

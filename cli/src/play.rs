@@ -41,6 +41,12 @@ pub fn layout(table: &TableConfig) -> Vec<PlaceBet> {
     vec![at(RED_BET, 0), at(DOZEN, 2), at(STRAIGHT, 17)]
 }
 
+/// `spots` straight-ups at the table's minimum, on 1 and up: a layout of a chosen length, up to
+/// the sixteen a spin holds, for a round at its heaviest.
+pub fn straights(table: &TableConfig, spots: u8) -> Vec<PlaceBet> {
+    (1..=spots).map(|number| PlaceBet { kind: STRAIGHT, a: number, b: 0, amount: table.min_bet }).collect()
+}
+
 fn read(account: Option<&Account>) -> Option<Spin> {
     account.and_then(|a| casino_ops::decode::<Spin>(&a.data)).filter(|s| s.discriminator == spin::DISCRIMINATOR)
 }
@@ -194,18 +200,20 @@ impl Round<'_, '_> {
     }
 }
 
-pub async fn play(chain: &Chain, wallet: &Keypair, table: u64, close: bool, by_layout: bool, referrer: Option<Pubkey>) -> Result<()> {
+pub async fn play(chain: &Chain, wallet: &Keypair, table: u64, close: bool, by_layout: bool, referrer: Option<Pubkey>, spots: Option<u8>, at: Option<i64>) -> Result<()> {
     let Some(terms) = crate::tables_on_chain(chain).await?.into_iter().nth(table as usize) else {
         bail!("table {table} is not on the shelf");
     };
-    let bets = layout(&terms);
+    let bets = spots.map_or_else(|| layout(&terms), |spots| straights(&terms, spots));
     let stake: u64 = bets.iter().map(|b| b.amount).sum();
     let player = Player::new(chain, wallet, roulette::ID);
     println!("table {table} (chip {} SOL)  player {}\n", sol(terms.step), player.key());
 
     println!("1. player ledger");
-    // Enough for this layout and a leftover's; a deposit tops up only the shortfall.
-    let live = player.ready(stake * 4, |m| println!("  ✅ {m}")).await?;
+    // Enough for this layout and a leftover's; a deposit tops up only the shortfall. A layout of
+    // a chosen length is deposited for once: its wallets are funded by hand, for one round.
+    let budget = if spots.is_some() { stake } else { stake * 4 };
+    let live = player.ready(budget, |m| println!("  ✅ {m}")).await?;
     println!("  ✅ live on the rollup with {live} lamports");
     let round = Round { player: &player, at: player.rollup().await?, by_layout, referrer };
 
@@ -214,9 +222,18 @@ pub async fn play(chain: &Chain, wallet: &Keypair, table: u64, close: bool, by_l
         println!("  ✅ collected a leftover spin from an earlier run");
     }
     let before = player.ledger_at(&round.at).await?.map(|l| l.sol).unwrap_or(0);
-    round.join(table, bets).await?;
+    match at {
+        Some(at) => {
+            tokio::time::sleep(std::time::Duration::from_secs((at - now()).max(0) as u64)).await;
+            round.bet(table, bets).await?
+        }
+        None => round.join(table, bets).await?,
+    }
     let spin = round.wait(BOUGHT, "the stake settling").await?;
-    println!("  ✅ {} SOL on red, the second dozen and 17 (bet {} on this spin)", sol(spin.stake), spin.generation);
+    match spots {
+        Some(spots) => println!("  ✅ {} SOL on {spots} straight-ups (bet {} on this spin)", sol(spin.stake), spin.generation),
+        None => println!("  ✅ {} SOL on red, the second dozen and 17 (bet {} on this spin)", sol(spin.stake), spin.generation),
+    }
     if let Some(t) = round.wheel(table).await? {
         let players = if t.bettors == 1 { "alone so far".to_string() } else { format!("with {} players", t.bettors) };
         println!("  ✅ in round {} at table {table}, {players}; betting closes in {}s", spin.round, (t.deadline - now()).max(0));

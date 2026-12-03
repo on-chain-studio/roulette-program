@@ -243,7 +243,7 @@ build it.
 ```sh
 cargo run -- setup                       # initialize, open + float the house ledger, delegate (admin)
 cargo run -- publish | verify | shelf    # the sheet onto the shelf, and back
-cargo run -- play [table] [--wallet k] [--close] [--set-layout] [--referrer code]   # one real spin end to end on devnet
+cargo run -- play [table] [--wallet k] [--close] [--set-layout] [--referrer code] [--spots n] [--at unix]   # one real spin end to end on devnet
 cargo run -- referral [wallet] | claim-referral <wallet>   # a player's referral section; claim what a referrer is owed
 cargo run -- analytics | spin [player] | status | table [id] | where
 cargo run -- close-spin <player>         # admin: drops a spin, its rent back to the house
@@ -256,7 +256,10 @@ Devnet unless `--mainnet`; the TEE unless `--public`; the admin key is `--keypai
 `$CASINO_ADMIN_KEYPAIR` or the cluster's own in the keys folder (`$KEYS_DIR`, else `~/keys`): devnet's `devk…`, mainnet's `casino_admin`.
 `play` plays as the test player (`casino_test_player.json` in the keys folder, one wallet for every
 game, sent what a run is short of by the admin on devnet) unless `--wallet` names another keypair;
-`--close` closes its ledger, and `reclaim` sends its SOL back to the admin.
+`--close` closes its ledger, and `reclaim` sends its SOL back to the admin. `--spots n` bets n
+straight-ups at the minimum (16 fills a spin); `--at` bets at that unix second without looking at
+the wheel, so several wallets can be timed into one round (six processes started together do not
+get ready together).
 
 A spin account that is not 904 bytes is refused by every instruction until `close-spin` drops it;
 the player's next bet makes a new one.

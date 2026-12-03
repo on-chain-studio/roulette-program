@@ -253,6 +253,14 @@ enum Command {
         /// Read only while the player's spin is not linked yet.
         #[arg(long)]
         referrer: Option<Pubkey>,
+        /// Bet this many straight-ups at the table's minimum instead of the usual three spots:
+        /// 16 fills a spin, for a round at its heaviest.
+        #[arg(long, value_parser = clap::value_parser!(u8).range(1..=16))]
+        spots: Option<u8>,
+        /// Bet at this unix second, without looking at the wheel first: for several wallets
+        /// timed into one round.
+        #[arg(long)]
+        at: Option<i64>,
     },
     #[command(flatten)]
     Admin(AdminCommand),
@@ -502,9 +510,9 @@ async fn main() -> Result<()> {
             println!("✅ the spin permission of {user} is up to date: {}", short(signature));
             Ok(())
         }
-        Command::Play { table, close, wallet, set_layout, referrer } => {
+        Command::Play { table, close, wallet, set_layout, referrer, spots, at } => {
             let wallet = keys::player(wallet.as_deref())?;
-            play::play(&chain, &wallet, table, close, set_layout, referrer).await
+            play::play(&chain, &wallet, table, close, set_layout, referrer, spots, at).await
         }
         Command::Admin(command) => command.run::<Roulette>(&chain).await,
     }
