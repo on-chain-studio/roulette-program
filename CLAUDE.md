@@ -8,7 +8,7 @@ Solarium's `#[program]`, on top of `casino-core`. One wheel per table, one ball 
 - `src/instructions/` — one file per instruction: `join_table`, `leave_table`, `set_layout`, `request_bet`, `resolve_bet`, `tick`, `callback_round`, `request_collect`, `resolve_collect`, `pay_spin`, `set_table`, `close_spin`, `initialize`.
 - `src/state/` — `config.rs` (shelf of tables), `table.rs`, `spin.rs` (per player), `analytics.rs`.
 - `src/utils/` — `round.rs`, `payout.rs`, `layout.rs`, `accounts.rs`, `referral.rs`.
-- `src/migrations/markers.rs`; `src/constants.rs`; `src/error.rs`.
+- `src/migrations/markers.rs` — `migrate_spin` (a spin of any version but today's is written anew; the version decides, never the size) and `grow_list`; `src/constants.rs`; `src/error.rs`.
 - `engine/` — `roulette-engine`, its own crate: the rules and pockets, shared with the client. `engine/vectors.json` are parity vectors written by `cargo run --example vectors`.
 - `cli/` — `roulette-ops`, its own workspace, on `casino-ops` and the Solarium-generated client. `cli/src/play.rs` is the smoke play.
 - `tests/` — `layout.rs`, `callbacks.rs`, `program.rs` (the built program under Mollusk).
