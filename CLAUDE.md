@@ -11,7 +11,7 @@ Solarium's `#[program]`, on top of `casino-core`. One wheel per table, one ball 
 - `src/migrations/markers.rs` — `migrate_spin` (a spin of any version but today's is written anew; the version decides, never the size) and `migrate_list` (a table's list that still says version 1 is grown by size, then stamped; the only size reading of a list); `src/constants.rs`; `src/error.rs`.
 - `engine/` — `roulette-engine`, its own crate: the rules and pockets, shared with the client. `engine/vectors.json` are parity vectors written by `cargo run --example vectors`.
 - `cli/` — `roulette-ops`, its own workspace, on `casino-ops` and the Solarium-generated client. `cli/src/play.rs` is the smoke play.
-- `tests/` — `layout.rs`, `callbacks.rs`, `program.rs` (the built program under Mollusk).
+- `tests/` — `layout.rs` (sizes, offsets, wire numbers; no build needed), `program.rs` (admin gates and refusals on the built program) and `callbacks.rs` (the money paths under Mollusk with stand-ins for the vault, Magic, ACL and VRF programs: bets, layouts, the round, markers, payouts, the player's collect, referrals, migrations). Unit tests sit beside the code in `src/constants.rs` and `src/state/table.rs`.
 - `scripts/tables.json` — the published sheet.
 - `AUDIT.md` — the money audit. `README.md` — game, wire, deploy, cli.
 
@@ -19,7 +19,7 @@ Solarium's `#[program]`, on top of `casino-core`. One wheel per table, one ball 
 - Program: the `#[program]` block in `src/lib.rs`.
 - Build: `cargo build-sbf --tools-version v1.58 --arch v3 -- --locked` → `target/deploy/roulette.so` (devnet refuses sBPF v0-v2). Deploy with the Solana 4 cli in `~/.local/share/solana-4.0.0`; the 3.x cli cannot read a v3 file. No devnet feature flag exists.
 - Cli: `cd cli && cargo run -- <command>` (`setup`, `publish`, `verify`, `play [table]`, `status`, `table [id]`, `where`). Devnet unless `--mainnet`; TEE unless `--public`.
-- Tests: `cargo build-sbf && cargo test -- --include-ignored`; `cargo test --manifest-path engine/Cargo.toml`; `cd cli && cargo test`.
+- Tests: `cargo build-sbf --tools-version v1.58 --arch v3 -- --locked && cargo test -- --include-ignored` (add `--nocapture` for the compute figures the README keeps); `cargo test --manifest-path engine/Cargo.toml`; `cd cli && cargo test`.
 
 ## Invariants
 - Instruction numbers never move; callbacks are called back by number.

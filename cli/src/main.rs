@@ -525,7 +525,7 @@ const STILL_OWED: &str = "Custom(20)";
 mod tests {
     use super::*;
     use casino_ops::admin as shared;
-    use casino_ops::Treasury;
+    use casino_ops::{Instruction, Treasury};
 
     fn number(ix: &Instruction) -> u64 {
         u64::from_le_bytes(ix.data[..8].try_into().unwrap())
@@ -596,7 +596,7 @@ mod tests {
         for (index, t) in tables.iter().enumerate() {
             let built = t.built(index as u8).unwrap();
             assert_eq!(built.mint, [0; 32]);
-            assert_eq!(built.shown_in, SHOWN_IN_CASINO);
+            assert_eq!(built.shown_in, SHOWN_IN_ARCADE | SHOWN_IN_CASINO, "every table is marked for both front ends");
             let ix = generated::Roulette::set_table_instruction(Pubkey::new_from_array([1; 32]), config(), t.set_table(index as u8).unwrap()).unwrap();
             let mut want = 5u64.to_le_bytes().to_vec();
             want.push(index as u8);
@@ -604,7 +604,7 @@ mod tests {
                 want.extend_from_slice(&n.to_le_bytes());
             }
             want.extend_from_slice(&[0; 32]);
-            want.extend_from_slice(&SHOWN_IN_CASINO.to_le_bytes());
+            want.extend_from_slice(&(SHOWN_IN_ARCADE | SHOWN_IN_CASINO).to_le_bytes());
             assert_eq!(ix.data, want);
             assert_eq!(ix.accounts.len(), 2);
         }

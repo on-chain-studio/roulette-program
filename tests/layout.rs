@@ -114,11 +114,13 @@ fn a_table_must_be_able_to_take_and_pay_its_own_bets() {
 
 #[test]
 fn a_spin_ends_in_the_floor_s_trailer() {
-    // `[Spin][terms][referral][quests][trailer]`, 904 bytes, the one size a spin account has. The floor
+    // `[Spin][terms][referral][quests][markers][trailer]`, 1008 bytes, the one size a spin account has. The floor
     // reads the last 344 bytes of any game's play account, so the trailer is always last.
     use roulette::state::spin::{Spin, NO_NUMBER};
-    assert_eq!((Spin::SIZE, Spin::WITH_TERMS, Spin::REFERRAL_AT, Spin::QUESTS_AT, Spin::ACCOUNT_SIZE), (408, 480, 480, 544, 904));
-    assert_eq!(Spin::ACCOUNT_SIZE - Spin::QUESTS_AT, casino_core::quests::SIZE + casino_core::observe::SIZE);
+    assert_eq!((Spin::SIZE, Spin::WITH_TERMS, Spin::REFERRAL_AT, Spin::QUESTS_AT, Spin::ACCOUNT_SIZE), (408, 480, 480, 544, 1008));
+    // The payout's marker, the link's, and the credit's with its pending amount beside it.
+    assert_eq!(Spin::MARKERS_AT, Spin::QUESTS_AT + casino_core::quests::SIZE);
+    assert_eq!(Spin::ACCOUNT_SIZE - Spin::MARKERS_AT, 2 * casino_core::marker::SIZE + casino_core::referral::CREDIT_SLOT + casino_core::observe::SIZE);
     assert_eq!(casino_core::observe::MAGIC, *b"OBSERVE2");
     // Roulette's result, as the floor shows it: the seed, then the pocket.
     let shown = Spin::shown(&[3; 32], 17);
@@ -211,10 +213,6 @@ fn the_wire_discriminators_never_move() {
     assert_eq!(ix::LEAVE_TABLE, 28);
     // The house's payout task, named by the ball's callback.
     assert_eq!(ix::PAY_SPIN, 31);
-    // The casino floor seats and unseats players by these.
-    assert_eq!(ix::SEAT_PLAYER, 32);
-    assert_eq!(ix::UNSEAT_PLAYER, 33);
-    assert_eq!(ix::REFRESH_PLAYER, 34);
     // "My layout for this round is X", and its settle.
     assert_eq!(ix::SET_LAYOUT, 35);
     assert_eq!(ix::RESOLVE_SET_LAYOUT, 36);
@@ -223,13 +221,15 @@ fn the_wire_discriminators_never_move() {
     assert_eq!(ix::LINK_REFERRAL, 38);
     assert_eq!(ix::CLAIM_REFERRAL, 39);
     assert_eq!(ix::PAY_REFERRAL, 40);
+    // The quest verifier's question.
+    assert_eq!(ix::PLAYED_ENOUGH, 41);
 }
 
 #[test]
 fn the_table_is_read_by_offset() {
     // `["table", id]` is public, and every client at the wheel reads it by these offsets.
     use core::mem::offset_of;
-    use roulette::state::table::{Bettors, Phase, Table, HISTORY, MAX_BETTORS};
+    use roulette::state::table::{Bettors, Phase, Seated, Table, BETTOR_SLOTS, HISTORY, MAX_BETTORS, MAX_SEATED, SEATS};
     assert_eq!(Table::SIZE, 120);
     assert_eq!(
         [
@@ -240,10 +240,13 @@ fn the_table_is_read_by_offset() {
         ],
         [0, 8, 16, 24, 32, 40, 48, 49, 50, 51, 52, 56, 88]
     );
-    assert_eq!((HISTORY, MAX_BETTORS), (32, 12));
+    assert_eq!(HISTORY, 32);
+    // Six play a round and six sit; the lists keep the room they were laid out with.
+    assert_eq!((MAX_BETTORS, BETTOR_SLOTS, MAX_SEATED, SEATS), (6, 12, 6, 8));
     assert_eq!((Phase::Landed as u8, Phase::Betting as u8, Phase::Spinning as u8), (0, 1, 2));
     assert_eq!((roulette::state::table::DISCRIMINATOR, roulette::state::table::VERSION), (5, 1));
-    assert_eq!(Bettors::SIZE, 40 + 32 * 12);
+    assert_eq!((Bettors::SIZE, offset_of!(Bettors, mark)), (40 + 32 * 12 + 32, 40 + 32 * 12), "the tick's marker is last");
+    assert_eq!(Seated::SIZE, 32 + 40 * 8);
     // The spin's round sits where every spin before it wrote zeros.
     assert_eq!(offset_of!(roulette::state::spin::Spin, round), 116);
 }
@@ -271,18 +274,18 @@ fn the_floor_reads_the_wheel_and_who_bet_in_a_round_by_offset() {
     assert_eq!(bytes[52..56], 0x0A0B_0C0Du32.to_le_bytes());
     assert_eq!((Phase::Landed as u8, Phase::Betting as u8, Phase::Spinning as u8), (0, 1, 2));
 
-    // The spin, `["spin", wallet]`: its last 344 bytes are the trailer, at 560 of 904. A bet in
+    // The spin, `["spin", wallet]`: its last 344 bytes are the trailer, at 664 of 1008. A bet in
     // round N says `round` N (u64 at 24 of the trailer) with a `status` (u8 at 9) other than
     // IDLE: PENDING from its settle, RESULT once the ball lands, SETTLED once paid. A layout taken
     // back whole says IDLE, still at round N; `config_id` (u64 at 32) is the table.
     assert_eq!((offset_of!(Observable, kind), offset_of!(Observable, status)), (8, 9));
     assert_eq!((offset_of!(Observable, round), offset_of!(Observable, config_id), offset_of!(Observable, stake)), (24, 32, 40));
-    assert_eq!(Spin::ACCOUNT_SIZE - observe::SIZE, 560);
+    assert_eq!(Spin::ACCOUNT_SIZE - observe::SIZE, 664);
     assert_eq!((observe::IDLE, observe::PENDING, observe::RESULT, observe::SETTLED, observe::KIND_ROULETTE), (0, 1, 2, 3, 2));
     let trailer = Observable { status: observe::PENDING, round: 9, config_id: 1, ..Observable::new(observe::KIND_ROULETTE) };
     let mut data = vec![0u8; Spin::ACCOUNT_SIZE];
-    data[560..].copy_from_slice(bytemuck::bytes_of(&trailer));
-    assert_eq!((data[560 + 9], &data[560 + 24..560 + 32], &data[560 + 32..560 + 40]), (1, &9u64.to_le_bytes()[..], &1u64.to_le_bytes()[..]));
+    data[664..].copy_from_slice(bytemuck::bytes_of(&trailer));
+    assert_eq!((data[664 + 9], &data[664 + 24..664 + 32], &data[664 + 32..664 + 40]), (1, &9u64.to_le_bytes()[..], &1u64.to_le_bytes()[..]));
 }
 
 mod wire {
@@ -297,7 +300,7 @@ mod wire {
 
     #[test]
     fn the_reserved_and_unused_numbers_reach_nothing() {
-        for unused in [15, 18, 19, 29, 30, 42, 255] {
+        for unused in [15, 18, 19, 29, 30, 32, 33, 34, 42, 255] {
             assert!(Roulette::instruction(&input(unused, &[])).is_err(), "{unused} was answered");
         }
         assert!(Roulette::instruction(&[17, 0, 0, 0]).is_err(), "a short tag was answered");

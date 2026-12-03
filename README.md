@@ -59,8 +59,8 @@ changes nothing about a bet already down; the next round takes the new terms.
 | `["analytics"]` | Lifetime counters, 1592 bytes: SOL taken in, spins placed and collected per table, payouts per mint, stakes per mint, the referral counters. Delegated; its TEE permission names the program, the vault, the analytics readers and the casino floor. |
 | `["table", id]` | The wheel at table `id`: its round, phase and deadline, the last ball (number and seed), the 32 numbers before it, then the terms of its round. 200 bytes, **public**, ephemeral, made by the table's first bet or sit-down and kept. Never who bet. |
 | `["bettors", id]` | The spins in the table's round, at most 6 (the list has room for 12). **Private.** |
-| `["seated", id]` | Who is sitting at the table, at most 8, and when each was last seen. **Private.** |
-| `["spin", user]` | The player's spin, ephemeral and reused from bet to bet: `[Spin 408][terms 72][referral 64][quests 16][trailer 344]`, 904 bytes. **Private**: its permission names the player, the vault and the casino floor. |
+| `["seated", id]` | Who is sitting at the table, at most 6 (the list has room for 8), and when each was last seen. **Private.** |
+| `["spin", user]` | The player's spin, ephemeral and reused from bet to bet: `[Spin 408][terms 72][referral 64][quests 16][markers 104][trailer 344]`, 1008 bytes; the markers are the payout's, the referral link's, and the referral credit's with its pending amount. **Private**: its permission names the player, the vault and the casino floor. |
 | `["identity"]` | The program's VRF identity. |
 
 The fixed accounts (config, analytics, the house and its ledger, the identity, the house's crank
@@ -203,7 +203,7 @@ Builds are reproducible only with the lockfiles: casino-core is pinned by `Cargo
 manifests (see `Cargo.toml` for why).
 
 ```sh
-cargo build-sbf && cargo test -- --include-ignored    # layout and wire pins; the built program under Mollusk
+cargo build-sbf --tools-version v1.58 --arch v3 -- --locked && cargo test -- --include-ignored    # layout and wire pins; the built program under Mollusk
 cargo test --manifest-path engine/Cargo.toml          # the rules, the fixed pockets, the parity vectors
 cd cli && cargo test                                  # the sheet publishes; every instruction's number
 ```
@@ -211,15 +211,26 @@ cd cli && cargo test                                  # the sheet publishes; eve
 `cargo build-sbf` prints `Error: … Stack offset` lines without failing; a build that has one
 aborts on chain. Check for them before a deploy.
 
-Compute, under Mollusk (its CPI stand-ins charge 150 CU each, so real figures are higher). Measured when a round took 12 players; it takes 6 now, and these have not been measured again:
+Compute, under Mollusk (its CPI stand-ins charge 150 CU each and the vault's own work is not
+included, so real figures are higher). Measured 2026-12-03 on the six-player build, sBPF v3;
+`cargo test -- --include-ignored --nocapture` prints them all:
 
 | | CU |
 | --- | --- |
-| `callback_round`, 12 spins of 16 bets | 106,762 |
-| `tick`, closing a round of 12 | 17,601 |
-| `tick`, rolling on | 13,217 |
-| `join_table`, a new table | 33,665 |
-
+| `callback_round`, 6 spins of 16 bets | 73,838 |
+| `callback_round`, one spin, a late answer moving the result | 24,043 |
+| `tick`, closing a round of 6 | 20,772 |
+| `tick`, rolling on | 16,494 |
+| `resolve_bet`, the table's first bet | 47,022 |
+| `resolve_bet`, opening a round | 35,222 |
+| `resolve_bet`, reusing the spin, 16 bets | 33,179 |
+| `resolve_set_layout`, 16 spots | 39,932 |
+| `set_layout`, 16 bets | 27,129 |
+| `join_table`, a new table | 40,706 |
+| `pay_spin`, a win, a referrer credited | 15,661 |
+| `request_collect` | 15,313 |
+| `credit_referral` | 13,546 |
+| `pay_referral` | 8,488 |
 
 ### Deploying
 

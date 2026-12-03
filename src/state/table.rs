@@ -466,4 +466,33 @@ mod tests {
         s.leave(&[99; 32]);
         assert_eq!(s.count, 0);
     }
+
+    #[test]
+    fn six_play_a_round_and_six_sit_on_lists_with_room_for_more() {
+        assert_eq!((MAX_BETTORS, BETTOR_SLOTS, MAX_SEATED, SEATS), (6, 12, 6, 8));
+        let key = |i: u8| Pubkey::new_from_array([i; 32]);
+        let mut b = Bettors::new(0);
+        for i in 1..=MAX_BETTORS as u8 {
+            b.list(&key(i)).unwrap();
+        }
+        b.list(&key(1)).unwrap();
+        assert_eq!(b.count as usize, MAX_BETTORS, "listed once");
+        assert_eq!(b.list(&key(99)), Err(GameError::TableFull.into()), "the seventh");
+        b.unlist(&key(2));
+        assert_eq!((b.count as usize, b.listed()[1]), (MAX_BETTORS - 1, [3; 32]), "the rest keep their order");
+        b.list(&key(99)).unwrap();
+
+        // A round an earlier build filled past six is still read whole, so every spin in it gets
+        // its ball; it only takes nobody new.
+        let mut old = Bettors::new(0);
+        old.count = BETTOR_SLOTS as u32;
+        assert_eq!(old.listed().len(), BETTOR_SLOTS);
+        assert_eq!(old.list(&key(99)), Err(GameError::TableFull.into()));
+
+        let mut s = Seated::new(0);
+        s.count = SEATS as u64;
+        s.seen = [1_000; SEATS];
+        assert!(s.anyone(1_000), "eight seated by an earlier build still count");
+        assert!(s.sit(&[99; 32], 1_000).is_err());
+    }
 }

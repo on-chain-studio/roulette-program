@@ -102,10 +102,13 @@ mod tests {
     }
 
     #[test]
-    fn a_task_lands_on_its_deadline() {
-        use crate::utils::round::at;
-        assert_eq!(at(BETTING_SECS), (BETTING_SECS as u64 * 1_000, 2), "armed at once, then on the deadline");
-        assert_eq!(at(SPIN_SECS + RESULT_SECS), (11_000, 2));
+    fn a_task_lands_a_second_past_its_deadline() {
+        use crate::utils::round::{at, LATE_SECS};
+        // A fire reading a clock short of its time does nothing and is the task's last, so the
+        // landing fire is aimed past the deadline, never on it.
+        assert_eq!(LATE_SECS, 1);
+        assert_eq!(at(BETTING_SECS), ((BETTING_SECS + LATE_SECS) as u64 * 1_000, 2), "a fire at once, then one past the deadline");
+        assert_eq!(at(SPIN_SECS + RESULT_SECS), (12_000, 2));
         assert_eq!(at(0), (1, 1), "due already: one fire, at once (the scheduler refuses an interval of zero)");
         assert_eq!(at(-4), (1, 1));
     }

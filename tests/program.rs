@@ -363,7 +363,7 @@ fn sync_analytics(admin: Pubkey, permission: Pubkey) -> Instruction {
 fn the_analytics_permission_is_synced_by_the_admin_alone_and_only_its_own() {
     let analytics = pda(&[b"analytics"]);
     let permission = key(casino_core::permission::address(&casino_core::chain::Pubkey::new_from_array(analytics.to_bytes())).to_bytes());
-    let members: Vec<Pubkey> = roulette::constants::analytics_members().iter().map(|k| key(k.to_bytes())).collect();
+    let members: Vec<Pubkey> = <roulette::Roulette as casino_core::Casino>::analytics_members().iter().map(|k| key(k.to_bytes())).collect();
     let admin = key(casino_core::ids::OPS_KEY.to_bytes());
     let accounts = |permission_key: Pubkey, held: Account| {
         vec![(admin, wallet()), (analytics, owned(vec![0; 8])), (permission_key, held), (acl(), wallet())]
@@ -373,8 +373,8 @@ fn the_analytics_permission_is_synced_by_the_admin_alone_and_only_its_own() {
     let result = mollusk().process_instruction(&sync_analytics(admin, permission), &accounts(permission, basenet_permission(&analytics, &members)));
     assert_eq!(result.raw_result, Ok(()));
 
-    // The dev key reads the books; it does not decide who else may.
-    let dev = key(roulette::constants::DEV_KEY.to_bytes());
+    // The dev key is no admin here: it does not decide who reads the books.
+    let dev = key(casino_core::ids::DEV_KEY.to_bytes());
     let result = mollusk().process_instruction(
         &sync_analytics(dev, permission),
         &[(dev, wallet()), (analytics, owned(vec![0; 8])), (permission, basenet_permission(&analytics, &members)), (acl(), wallet())],
@@ -393,36 +393,43 @@ fn the_analytics_permission_is_synced_by_the_admin_alone_and_only_its_own() {
 
 #[test]
 #[ignore = "needs cargo build-sbf"]
-fn a_spin_permission_upgrade_leaves_a_missing_permission_alone_and_refuses_a_foreign_one() {
+fn a_spin_permission_upgrade_has_nothing_to_do_before_the_first_bet_and_refuses_a_foreign_permission() {
     let player = Player::new();
     let house = pda(&[b"house"]);
-    let permission = Pubkey::new_unique();
+    let own = key(casino_core::permission::address(&casino_core::chain::Pubkey::new_from_array(player.spin.to_bytes())).to_bytes());
     let (vault, magic) = (Pubkey::new_unique(), Pubkey::new_unique());
-    let ix = Instruction::new_with_bytes(
-        program(),
-        &23u64.to_le_bytes(),
-        vec![
-            AccountMeta::new_readonly(player.user, false),
-            AccountMeta::new_readonly(player.spin, false),
-            AccountMeta::new(permission, false),
-            AccountMeta::new(house, false),
-            AccountMeta::new(vault, false),
-            AccountMeta::new_readonly(magic, false),
-            AccountMeta::new_readonly(acl(), false),
-        ],
-    );
-    let mut accounts = vec![
-        (player.user, wallet()),
-        (player.spin, player.spin_account(SpinStatus::Collected, 3)),
-        (permission, Account::default()),
-        (house, wallet()),
-        (vault, wallet()),
-        (magic, wallet()),
-        (acl(), wallet()),
-    ];
-    assert_eq!(mollusk().process_instruction(&ix, &accounts).raw_result, Ok(()), "the first bet makes it, not this");
-    accounts[2].1 = Account { data: vec![0; 134], owner: acl(), ..wallet() };
-    assert_eq!(mollusk().process_instruction(&ix, &accounts).raw_result, Err(InstructionError::InvalidSeeds));
+    let upgrade = |permission: Pubkey, spin: Account, held: Account| {
+        let ix = Instruction::new_with_bytes(
+            program(),
+            &23u64.to_le_bytes(),
+            vec![
+                AccountMeta::new_readonly(player.user, false),
+                AccountMeta::new_readonly(player.spin, false),
+                AccountMeta::new(permission, false),
+                AccountMeta::new(house, false),
+                AccountMeta::new(vault, false),
+                AccountMeta::new_readonly(magic, false),
+                AccountMeta::new_readonly(acl(), false),
+            ],
+        );
+        let accounts = vec![
+            (player.user, wallet()),
+            (player.spin, spin),
+            (permission, held),
+            (house, wallet()),
+            (vault, wallet()),
+            (magic, wallet()),
+            (acl(), wallet()),
+        ];
+        mollusk().process_instruction(&ix, &accounts).raw_result
+    };
+    // No spin and no permission yet: the first bet makes both, not this.
+    assert_eq!(upgrade(own, Account::default(), Account::default()), Ok(()));
+    // Any permission but the spin's own is refused, whatever it holds.
+    for held in [Account::default(), Account { data: vec![0; 134], owner: acl(), ..wallet() }] {
+        let refused = upgrade(Pubkey::new_unique(), player.spin_account(SpinStatus::Collected, 3), held);
+        assert_eq!(refused, Err(InstructionError::InvalidSeeds));
+    }
 }
 
 #[test]
