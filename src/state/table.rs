@@ -12,7 +12,9 @@ pub const VERSION:       u64 = 1;
 
 /// The bettors' list, private.
 pub const BETTORS_DISCRIMINATOR: u64 = 6;
-pub const BETTORS_VERSION:       u64 = 1;
+/// The list's layout number: 2 since it ends with the round's tick marker. A list that says
+/// `markers::UNVERSIONED_LIST` is from before that was kept (`markers::migrate_list`).
+pub const BETTORS_VERSION:       u64 = 2;
 /// Who is seated at the table, private.
 pub const SEATED_DISCRIMINATOR: u64 = 7;
 pub const SEATED_VERSION:       u64 = 1;
@@ -106,7 +108,7 @@ pub struct Bettors {
     pub _pad:          u32,
     pub spins:         [[u8; 32]; MAX_BETTORS],
     /// The marker of the `Tick` the house has scheduled for the round, cleared as that tick acts.
-    /// Last, so a list from before it is grown to it in place.
+    /// Last, so a list from before it is grown to it in place (`markers::migrate_list`).
     pub mark:          [u8; 32],
 }
 
@@ -256,6 +258,7 @@ impl Bettors {
 
     pub fn load_mut<'a>(account: &AccountInfo) -> Result<&'a mut Self, ProgramError> {
         cast_mut(account, BETTORS_DISCRIMINATOR, BETTORS_VERSION)
+            .or_else(|_| cast_mut(account, BETTORS_DISCRIMINATOR, crate::migrations::markers::UNVERSIONED_LIST))
     }
 }
 

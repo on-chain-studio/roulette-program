@@ -18,14 +18,23 @@ pub fn migrate_spin(account: &AccountInfo, user: &Pubkey, house: &AccountInfo, e
     Spin::renew(account, user)
 }
 
-/// A table's list from before its last field, the marker of the round's tick: grown in place to
-/// `size`, the house sponsoring the difference. The room reads as nothing.
-pub fn grow_list(list: &AccountInfo, size: usize, house: &AccountInfo, ephemeral_vault: &AccountInfo, magic_program: &AccountInfo, house_seeds: &[&[u8]]) -> ProgramResult {
+/// What every list said before its layouts were numbered.
+pub const UNVERSIONED_LIST: u64 = 1;
+
+/// Brings a table's list to `version`, today's layout of `size` bytes. A list that says `version`
+/// is left alone, whatever its size. One that says [`UNVERSIONED_LIST`] is from before the version
+/// told its layout, so here — and only here — its size does: shorter, it lacks the last field,
+/// the marker of the round's tick, and is grown in place, the house sponsoring the difference, the
+/// room reading as nothing. Then it says `version`.
+pub fn migrate_list(list: &AccountInfo, version: u64, size: usize, house: &AccountInfo, ephemeral_vault: &AccountInfo, magic_program: &AccountInfo, house_seeds: &[&[u8]]) -> ProgramResult {
     let old = list.data_len();
-    if old == 0 || old >= size {
+    if old < 16 || list.try_borrow()?[8..16] == version.to_le_bytes() {
         return Ok(());
     }
-    resize_ephemeral_account(house, list, ephemeral_vault, magic_program, size as u32, &[house_seeds])?;
-    list.try_borrow_mut_data()?[old..].fill(0);
+    if old < size {
+        resize_ephemeral_account(house, list, ephemeral_vault, magic_program, size as u32, &[house_seeds])?;
+        list.try_borrow_mut_data()?[old..].fill(0);
+    }
+    list.try_borrow_mut_data()?[8..16].copy_from_slice(&version.to_le_bytes());
     Ok(())
 }

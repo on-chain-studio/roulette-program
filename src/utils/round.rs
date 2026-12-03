@@ -13,7 +13,7 @@ use crate::constants::{
 };
 use crate::state::config::{Config, TableConfig};
 use crate::state::spin::Spin;
-use crate::state::table::{Bettors, Phase, RoundTerms, Seated, Table};
+use crate::state::table::{Bettors, Phase, RoundTerms, Seated, Table, BETTORS_VERSION, SEATED_VERSION};
 use crate::RouletteInstruction as ix;
 
 // ── the round's task ───────────────────────────────────────────────────────────────────────────
@@ -144,9 +144,9 @@ pub fn make_wheel(
         resize_ephemeral_account(house, table, ephemeral_vault, magic_program, Table::WITH_TERMS as u32, &[HOUSE_SEEDS])?;
         table.try_borrow_mut_data()?[Table::SIZE..].fill(0);
     }
-    make_list(b"bettors", &id, bettors, bettors_permission, Bettors::SIZE, bytemuck::bytes_of(&Bettors::new(table_id)), house, ephemeral_vault, magic_program, permission_program)?;
+    make_list(b"bettors", &id, bettors, bettors_permission, BETTORS_VERSION, Bettors::SIZE, bytemuck::bytes_of(&Bettors::new(table_id)), house, ephemeral_vault, magic_program, permission_program)?;
     let Some((seated, seated_permission)) = seated else { return Ok(()) };
-    make_list(b"seated", &id, seated, seated_permission, Seated::SIZE, bytemuck::bytes_of(&Seated::new(table_id)), house, ephemeral_vault, magic_program, permission_program)
+    make_list(b"seated", &id, seated, seated_permission, SEATED_VERSION, Seated::SIZE, bytemuck::bytes_of(&Seated::new(table_id)), house, ephemeral_vault, magic_program, permission_program)
 }
 
 /// One of a table's private lists at `[seed, id]`: made once, with `fresh` in it and a permission
@@ -157,6 +157,7 @@ fn make_list(
     id: &[u8; 8],
     list: &AccountInfo,
     list_permission: &AccountInfo,
+    version: u64,
     size: usize,
     fresh: &[u8],
     house: &AccountInfo,
@@ -165,7 +166,7 @@ fn make_list(
     permission_program: &AccountInfo,
 ) -> ProgramResult {
     let bump = pda::validate(&crate::ID, list, &[seed, id])?;
-    crate::migrations::markers::grow_list(list, size, house, ephemeral_vault, magic_program, HOUSE_SEEDS)?;
+    crate::migrations::markers::migrate_list(list, version, size, house, ephemeral_vault, magic_program, HOUSE_SEEDS)?;
     if *list_permission.address() != permission::address(list.address()) {
         return Err(CoreError::InvalidPDA.into());
     }
