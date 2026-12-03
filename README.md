@@ -10,7 +10,8 @@ Program id: `roULPZup65qGoWNTNz3zinCeGei2mFg9Mvs3txXtPGn` — **live on devnet**
 `devkDCABaxVfBw2MVzhU4FtnZeG48p7n2HadUeEKAr5`. Its keypair, and the upgrade authority's, live
 outside the repository (`~/keys`). The admins are the ops keys alone (`casino_core::ids::OPS_ONLY`: devnet's `devk…`, mainnet's
 `casino_admin`);
-the dev key (`constants::DEV_KEY`) reads the analytics and signs nothing.
+the dev key (`casino_core::ids::DEV_KEY`) is no admin, reads nothing and signs nothing. The analytics
+are read by the two ops keys and the casino floor.
 
 ## The game
 
@@ -63,8 +64,7 @@ changes nothing about a bet already down; the next round takes the new terms.
 | `["spin", user]` | The player's spin, ephemeral and reused from bet to bet: `[Spin 408][terms 72][referral 64][quests 16][markers 104][trailer 344]`, 1008 bytes; the markers are the payout's, the referral link's, and the referral credit's with its pending amount. **Private**: its permission names the player, the vault and the casino floor. |
 | `["identity"]` | The program's VRF identity. |
 
-The fixed accounts (config, analytics, the house and its ledger, the identity, the house's crank
-executor) are constants in `src/constants.rs`, compared rather than searched for; a unit test
+The fixed accounts (config, analytics, the house and its ledger, the identity) are constants in `src/constants.rs`, compared rather than searched for; a unit test
 holds each to its derivation.
 
 ## The flow
@@ -111,7 +111,9 @@ one per round bet in.
 
 **Paying.** When the ball lands, the house schedules a `PaySpin` (31) for every spin in the round,
 landing when the ball has rolled its time: a settle from the house's ledger to the player's,
-signed by the house, and the spin collected. Only that task runs it. A spin its payout missed is
+signed by the house, and the spin collected. Nobody signs the task: the house writes the marker
+of the one payout it scheduled on the spin, and a payout that is not that one does nothing. A
+spin its payout missed is
 collected by `RequestCollect` (20), which anyone may send; the payout goes to the spin's player.
 
 ## The wheel
@@ -128,9 +130,10 @@ A table's round runs itself, while anyone is seated:
    the round, each priced as its payout will be. The ball rolls 6 seconds from the close and is on
    show 5.
 
-`Tick` (25) is the round's task and nobody else's: the scheduler fires it, signed by the house's
-crank executor, and anyone else is refused. Each fire names the deadline it was armed for and acts
-for it whatever the rollup's clock reads; the scheduler's at-once first fire is only noted. The
+`Tick` (25) is the round's task and nobody else's. Nobody signs it: the house writes the marker of
+the one tick it scheduled on the bettors' list, and a tick that is not that one does nothing,
+whoever sends it. A fire acts for the deadline its data names and clears the marker; one sent
+before its deadline (the scheduler's at-once first fire is one) does nothing. The
 VRF request is signed by the house, so its accounts are pinned: MagicBlock's VRF program, the
 rollup's oracle queue, the slot hashes and the system program, or `IncorrectProgramId`. The Magic
 context is pinned the same way wherever an instruction is handed one.
@@ -179,7 +182,7 @@ Little-endian u64 discriminators, append-only and never reused; `tests/layout.rs
 | 1 | `initialize` |
 | 2–4, 6, 8–14 | casino-core's shared admin instructions, the same numbers on every game |
 | 5 | `set_table` |
-| 7 | `close_spin` — admin; refuses a spin still owed referral earnings |
+| 7 | `close_spin` — admin, checked before the spin is read; refuses a spin still owed referral earnings |
 | 16, 17 | `request_bet`, `resolve_bet` |
 | 20, 21 | `request_collect`, `resolve_collect` |
 | 22 | `add_caller` — admin; casino-core's |
@@ -272,8 +275,11 @@ straight-ups at the minimum (16 fills a spin); `--at` bets at that unix second w
 the wheel, so several wallets can be timed into one round (six processes started together do not
 get ready together).
 
-A spin account that is not 904 bytes is refused by every instruction until `close-spin` drops it;
-the player's next bet makes a new one.
+A spin from before the version told its layout (version 1) is brought to today's by its player's
+next bet, layout or collect, with everything on it: the bet, the result, the referral section and
+the quests (`src/migrations/markers.rs`). What the house had scheduled under an older marker no
+longer lands; the player collects by asking. A spin of a size no build wrote, or of an unknown
+version, is refused until `close-spin` drops it; the player's next bet makes a new one.
 
 ## Keys and hooks
 

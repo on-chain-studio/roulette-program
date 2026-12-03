@@ -26,7 +26,7 @@ impl RequestCollect {
         request.check::<crate::Roulette>()?;
         pda::validate(&crate::ID, spin_account, &[b"spin", request.user.address().as_ref()])?;
 
-        crate::migrations::markers::migrate_spin(spin_account, request.user.address(), request.house, request.ephemeral_vault, request.magic_program, HOUSE_SEEDS)?;
+        crate::migrations::markers::migrate_spin(spin_account, request.house, request.ephemeral_vault, request.magic_program, HOUSE_SEEDS)?;
         let Some(landed) = payout::landed(spin_account)? else {
             return Err(GameError::NotRolled.into());
         };

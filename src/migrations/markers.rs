@@ -3,19 +3,53 @@
 
 use casino_core::chain::*;
 use casino_core::magicblock::resize_ephemeral_account;
+use casino_core::marker;
+use casino_core::observe;
 
 use crate::state::spin::{Spin, VERSION};
 
-/// A spin of any version but today's cannot be read, so it is written anew: today's size, its
-/// player's, nothing on it. The version on the account decides, never its size.
-pub fn migrate_spin(account: &AccountInfo, user: &Pubkey, house: &AccountInfo, ephemeral_vault: &AccountInfo, magic_program: &AccountInfo, house_seeds: &[&[u8]]) -> ProgramResult {
+/// What every spin said before the version told its layout.
+pub const UNVERSIONED_SPIN: u64 = 1;
+
+/// How much of a spin of `size` bytes that says [`UNVERSIONED_SPIN`] is carried over as it stands.
+/// Spins of that version came in several sizes, so here — and only here — the size tells the
+/// layout. All of them begin alike, `[Spin][terms][referral][quests]`, and differ in what follows:
+/// the first had no quests, two had markers of another shape, the last is today's layout whole.
+/// A size no build ever wrote is none of them.
+pub const fn carried(size: usize) -> Option<usize> {
+    const NO_QUESTS: usize = Spin::QUESTS_AT + observe::SIZE;
+    const NO_MARKERS: usize = Spin::MARKERS_AT + observe::SIZE;
+    const THREE_MARKERS: usize = Spin::MARKERS_AT + 3 * marker::SIZE + observe::SIZE;
+    const FOUR_MARKERS: usize = Spin::MARKERS_AT + 4 * marker::SIZE + observe::SIZE;
+    match size {
+        NO_QUESTS => Some(Spin::QUESTS_AT),
+        NO_MARKERS | THREE_MARKERS | FOUR_MARKERS => Some(Spin::MARKERS_AT),
+        Spin::ACCOUNT_SIZE => Some(Spin::ACCOUNT_SIZE),
+        _ => None,
+    }
+}
+
+/// Brings a spin to today's layout with everything its player has on it: the bet, the result,
+/// who referred them, what they are owed and have earned, their quests. The version on the
+/// account decides. One that says [`UNVERSIONED_SPIN`] keeps what [`carried`] says and is brought
+/// to today's size, the house sponsoring the difference; the rest reads as nothing, so a step the
+/// house had scheduled under an older marker no longer lands and the player collects by asking.
+/// A spin that cannot be told is refused, never written over.
+pub fn migrate_spin(account: &AccountInfo, house: &AccountInfo, ephemeral_vault: &AccountInfo, magic_program: &AccountInfo, house_seeds: &[&[u8]]) -> ProgramResult {
     if account.data_len() == 0 || !account.owned_by(&crate::ID) || Spin::version(account) == Some(VERSION) {
         return Ok(());
     }
+    if Spin::version(account) != Some(UNVERSIONED_SPIN) {
+        return Err(ProgramError::InvalidAccountData);
+    }
+    let kept = carried(account.data_len()).ok_or(ProgramError::InvalidAccountData)?;
     if account.data_len() != Spin::ACCOUNT_SIZE {
         resize_ephemeral_account(house, account, ephemeral_vault, magic_program, Spin::ACCOUNT_SIZE as u32, &[house_seeds])?;
     }
-    Spin::renew(account, user)
+    let mut data = account.try_borrow_mut_data()?;
+    data.get_mut(kept..).ok_or(ProgramError::InvalidAccountData)?.fill(0);
+    data[8..16].copy_from_slice(&VERSION.to_le_bytes());
+    Ok(())
 }
 
 /// What every list said before its layouts were numbered.
@@ -37,4 +71,21 @@ pub fn migrate_list(list: &AccountInfo, version: u64, size: usize, house: &Accou
     }
     list.try_borrow_mut_data()?[8..16].copy_from_slice(&version.to_le_bytes());
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_size_a_spin_ever_had_carries_its_player_s_sections_and_no_other_size_is_guessed() {
+        assert_eq!(carried(888), Some(Spin::QUESTS_AT), "before quests: body, terms, referral");
+        for with_quests in [904, 1000, 1032] {
+            assert_eq!(carried(with_quests), Some(Spin::MARKERS_AT), "{with_quests}: and the quests");
+        }
+        assert_eq!((Spin::ACCOUNT_SIZE, carried(Spin::ACCOUNT_SIZE)), (1008, Some(1008)), "today's layout, whole");
+        for unknown in [0, 824, 887, 905, 1007, 1009, 1033] {
+            assert_eq!(carried(unknown), None);
+        }
+    }
 }

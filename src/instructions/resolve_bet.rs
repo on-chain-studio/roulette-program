@@ -112,7 +112,7 @@ pub(crate) fn place(who: &Placer, placing: Placing, f: &Felt) -> ProgramResult {
     guard::require(f.analytics_account, &ANALYTICS)?;
     guard::magic_context(f.magic_context)?;
     let spin_bump = pda::validate(program_id, spin_account, &[b"spin", who.human.as_ref()])?;
-    crate::migrations::markers::migrate_spin(spin_account, &who.human, f.house, f.ephemeral_vault, f.magic_program, HOUSE_SEEDS)?;
+    crate::migrations::markers::migrate_spin(spin_account, f.house, f.ephemeral_vault, f.magic_program, HOUSE_SEEDS)?;
     let spin_seeds: &[&[u8]] = &[b"spin", who.human.as_ref(), &[spin_bump]];
 
     // The spin is reused, so the bet before must be done with: collected — or this round's bet,

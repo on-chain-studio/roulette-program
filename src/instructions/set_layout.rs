@@ -21,7 +21,7 @@ use crate::utils::round;
 /// one no newer than the spin's (`StaleLayout`), so a request settling late never overwrites a
 /// later one, and the vault unwinds it, moving nothing.
 ///
-/// Reads the spin (it may not exist; one of an earlier version is written anew first) for what is down: this table's open round's bet. A collected
+/// Reads the spin (it may not exist; one of an earlier version is brought to today's first) for what is down: this table's open round's bet. A collected
 /// spin, or none, is nothing down; a bet still waiting for another round's ball is refused. Signed
 /// by the player's wallet or a session key. A layout that takes from the player has the vault
 /// prove the signer may act for them; one that moves nothing from the player has no such proof,
@@ -72,7 +72,7 @@ impl SetLayout {
         let stake = if self.bets.is_empty() { 0 } else { layout::check(&terms, &layout::merge(&[], &self.bets)?)? };
 
         let mut down = 0;
-        crate::migrations::markers::migrate_spin(spin_account, user, request.house, request.ephemeral_vault, request.magic_program, HOUSE_SEEDS)?;
+        crate::migrations::markers::migrate_spin(spin_account, request.house, request.ephemeral_vault, request.magic_program, HOUSE_SEEDS)?;
         if spin_account.data_len() > 0 {
             let s = Spin::load(spin_account)?;
             if s.user != user.to_bytes() {

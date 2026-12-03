@@ -1001,39 +1001,60 @@ fn resizes() -> Vec<u32> {
 
 #[test]
 #[ignore = "needs cargo build-sbf"]
-fn a_spin_of_an_earlier_version_is_written_anew_by_its_player_s_next_bet() {
+fn a_spin_of_an_earlier_version_is_carried_over_with_everything_on_it() {
+    use roulette::migrations::markers::UNVERSIONED_SPIN;
     let player = Player::new();
     let ix = resolve_bet(&player, 0, layout(), true);
-    let older = |account: &mut Account| account.data[8..16].copy_from_slice(&(spin::VERSION - 1).to_le_bytes());
+    let older = |account: &mut Account| account.data[8..16].copy_from_slice(&UNVERSIONED_SPIN.to_le_bytes());
+    let bet = |spin: Account| {
+        let result = mollusk().process_instruction(&ix, &bet_accounts(&ix, spin, player.full_permission(), books()));
+        let data = result.resulting_accounts.iter().find(|(k, _)| *k == player.spin).map(|(_, a)| a.data.clone()).unwrap();
+        (result.raw_result.clone(), data)
+    };
+    assert_ne!(spin::VERSION, UNVERSIONED_SPIN);
 
-    // Today's size already: nothing to grow. Whatever it held is gone — its generation, its
-    // last ball — and the bet is the first on a fresh spin.
-    let mut same_size = player.spin_account(SpinStatus::Collected, 3);
-    older(&mut same_size);
-    let result = mollusk().process_instruction(&ix, &bet_accounts(&ix, same_size, player.full_permission(), books()));
-    assert_eq!(result.raw_result, Ok(()));
-    assert!(resizes().is_empty());
-    let (s, _, len) = player.spin_after(&result.resulting_accounts);
-    assert_eq!((s.version, s.generation, s.status, len), (spin::VERSION, 1, SpinStatus::Bought as u64, Spin::ACCOUNT_SIZE));
-    assert_eq!((s.user, placed(&s)), (player.user.to_bytes(), layout()));
-
-    // The version decides whatever the old spin says of itself: one still waiting for a ball, or
-    // landed and unpaid, is written anew all the same.
-    for status in [SpinStatus::Bought, SpinStatus::Rolled] {
-        let mut live = player.spin_account(status, 3);
-        older(&mut live);
-        let result = mollusk().process_instruction(&ix, &bet_accounts(&ix, live, player.full_permission(), books()));
-        assert_eq!(result.raw_result, Ok(()));
-        assert_eq!(player.spin_after(&result.resulting_accounts).0.generation, 1);
+    // Today's size already: nothing to grow, only the version to write. Whatever state the spin
+    // was in — paid, waiting for its ball, landed and unpaid — and whatever its player is owed
+    // as a referrer, the bet meets exactly what it would on the same spin of today's version.
+    for status in [SpinStatus::Collected, SpinStatus::Bought, SpinStatus::Rolled] {
+        let today = referred(player.spin_account(status, 3), None, CUT, 3 * CUT);
+        let mut old = today.clone();
+        older(&mut old);
+        let (expected, carried) = (bet(today), bet(old.clone()));
+        assert!(resizes().is_empty());
+        assert_eq!(carried.0, expected.0, "{status:?}");
+        if carried.0.is_err() {
+            // Refused as today's would be: the transaction fails and the old spin stands.
+            assert_eq!(carried.1, old.data, "{status:?}");
+            continue;
+        }
+        assert_eq!(status, SpinStatus::Collected, "only a paid spin takes a new bet");
+        assert_eq!(carried.1, expected.1, "{status:?}");
+        let section = bytemuck::pod_read_unaligned::<casino_core::referral::Referral>(&carried.1[Spin::REFERRAL_AT..Spin::QUESTS_AT]);
+        assert_eq!((section.owed, section.earned), (CUT, 3 * CUT), "what its player is owed stays");
     }
 
-    // Another size: the house is asked to bring it to today's first. (The stand-in records a
-    // resize without doing it, so the bet cannot go on from here.)
+    // A size from before the markers: the house is asked to bring it to today's first. (The
+    // stand-in records a resize without doing it, so the bet cannot go on from here.)
     let mut shorter = player.spin_account(SpinStatus::Collected, 3);
     older(&mut shorter);
-    shorter.data.truncate(Spin::WITH_TERMS);
-    let _ = mollusk().process_instruction(&ix, &bet_accounts(&ix, shorter, player.full_permission(), books()));
+    shorter.data.drain(Spin::MARKERS_AT..Spin::ACCOUNT_SIZE - observe::SIZE);
+    assert_eq!(shorter.data.len(), 904);
+    let _ = bet(shorter);
     assert_eq!(resizes(), vec![Spin::ACCOUNT_SIZE as u32]);
+
+    // A spin that cannot be told is refused and left as it is: a size no build wrote, or a
+    // version that is neither today's nor the one from before.
+    let mut odd = player.spin_account(SpinStatus::Rolled, 3);
+    older(&mut odd);
+    odd.data.truncate(Spin::WITH_TERMS);
+    let (result, data) = bet(odd.clone());
+    assert_eq!((result, data), (Err(InstructionError::InvalidAccountData), odd.data));
+    let mut unknown = player.spin_account(SpinStatus::Rolled, 3);
+    unknown.data[8..16].copy_from_slice(&(spin::VERSION + 1).to_le_bytes());
+    let (result, data) = bet(unknown.clone());
+    assert_eq!((result, data), (Err(InstructionError::InvalidAccountData), unknown.data));
+    assert!(resizes().is_empty());
 }
 
 #[test]
@@ -3303,7 +3324,9 @@ fn a_spin_is_not_closed_while_its_player_is_owed_referral_earnings() {
     assert!(magic_calls(CLOSE).is_empty());
     assert_eq!(close(admin, spin(0)), Ok(()), "paid: it closes");
     assert_eq!(magic_calls(CLOSE).len(), 1);
-    assert!(close(Pubkey::new_unique(), spin(0)).is_err(), "and only for an admin");
+    let refused = Err(InstructionError::MissingRequiredSignature);
+    assert_eq!(close(Pubkey::new_unique(), spin(0)), refused, "and only for an admin");
+    assert_eq!(close(Pubkey::new_unique(), spin(CUT)), refused, "who alone learns that a spin is owed");
     assert!(magic_calls(CLOSE).is_empty());
 }
 

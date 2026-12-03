@@ -4,6 +4,7 @@ use casino_core::chain::*;
 use casino_core::play::Referred;
 use casino_core::referral;
 use casino_core::guard;
+use casino_core::Casino;
 
 use crate::constants::ANALYTICS;
 use crate::error::GameError;
@@ -34,6 +35,8 @@ impl CloseSpin {
         magic_program: &AccountInfo,
         analytics_account: &AccountInfo,
     ) -> ProgramResult {
+        // Before anything is read: a stranger learns nothing of the spin, not even that it is owed.
+        Roulette::require_admin(admin)?;
         guard::require(analytics_account, &ANALYTICS)?;
         if let Some(section) = Spin::referral(spin_account) {
             if section.owed > 0 {

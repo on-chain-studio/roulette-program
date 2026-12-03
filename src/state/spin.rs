@@ -164,20 +164,6 @@ impl Spin {
         Some(u64::from_le_bytes(data.get(8..16)?.try_into().ok()?))
     }
 
-    /// Writes the account as `user`'s spin with nothing on it: no bet, no result, unlinked.
-    pub fn renew(account: &AccountInfo, user: &Pubkey) -> ProgramResult {
-        account.try_borrow_mut_data()?.fill(0);
-        {
-            let s = Self::overwrite(account)?;
-            s.discriminator = DISCRIMINATOR;
-            s.version = VERSION;
-            s.user = user.to_bytes();
-            s.status = SpinStatus::Collected as u64;
-            s.number = NO_NUMBER;
-        }
-        Self::write_referral(account, &Referral::unlinked())
-    }
-
     /// The account as a spin, whatever it holds: for the settle that writes every field of a spin
     /// just created.
     pub fn overwrite<'a>(account: &AccountInfo) -> Result<&'a mut Self, ProgramError> {
