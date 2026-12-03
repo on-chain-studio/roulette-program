@@ -58,7 +58,7 @@ changes nothing about a bet already down; the next round takes the new terms.
 | `["house"]` | Payer inside the rollup (account rent, VRF, tasks); owns the house ledger (the payout float). Delegated. |
 | `["analytics"]` | Lifetime counters, 1592 bytes: SOL taken in, spins placed and collected per table, payouts per mint, stakes per mint, the referral counters. Delegated; its TEE permission names the program, the vault, the analytics readers and the casino floor. |
 | `["table", id]` | The wheel at table `id`: its round, phase and deadline, the last ball (number and seed), the 32 numbers before it, then the terms of its round. 200 bytes, **public**, ephemeral, made by the table's first bet or sit-down and kept. Never who bet. |
-| `["bettors", id]` | The spins in the table's round, at most 12. **Private.** |
+| `["bettors", id]` | The spins in the table's round, at most 6 (the list has room for 12). **Private.** |
 | `["seated", id]` | Who is sitting at the table, at most 8, and when each was last seen. **Private.** |
 | `["spin", user]` | The player's spin, ephemeral and reused from bet to bet: `[Spin 408][terms 72][referral 64][quests 16][trailer 344]`, 904 bytes. **Private**: its permission names the player, the vault and the casino floor. |
 | `["identity"]` | The program's VRF identity. |
@@ -92,7 +92,7 @@ was paid for. A settle that fails unwinds the money with it.
   app bets with this.
 
 The settle refuses, and nothing moves: a window that has shut (`BettingClosed` 15); a round with
-its twelve players (`TableFull` 16); a layout past the table's limits (`BetOutOfLimits` 13,
+its six players (`TableFull` 16); a layout past the table's limits (`BetOutOfLimits` 13,
 `PayoutTooLarge` 14, `InvalidBet` 12); a layout no newer than the spin's (`StaleLayout` 18); a bet
 that changed between a `SetLayout`'s request and its settle (`LayoutMoved` 19 — the wallet's and
 the session key's receipts can settle in one transaction); a `RequestBet` in a mint other than the
@@ -211,7 +211,7 @@ cd cli && cargo test                                  # the sheet publishes; eve
 `cargo build-sbf` prints `Error: … Stack offset` lines without failing; a build that has one
 aborts on chain. Check for them before a deploy.
 
-Compute, under Mollusk (its CPI stand-ins charge 150 CU each, so real figures are higher):
+Compute, under Mollusk (its CPI stand-ins charge 150 CU each, so real figures are higher). Measured when a round took 12 players; it takes 6 now, and these have not been measured again:
 
 | | CU |
 | --- | --- |

@@ -18,14 +18,20 @@ pub const BETTORS_VERSION:       u64 = 2;
 /// Who is seated at the table, private.
 pub const SEATED_DISCRIMINATOR: u64 = 7;
 pub const SEATED_VERSION:       u64 = 1;
-/// The most players seated at one table: as many as stand round a wheel on the casino floor.
-pub const MAX_SEATED: usize = 8;
+/// The most players seated at one table.
+pub const MAX_SEATED: usize = 6;
+/// The room a seated list has. More than [`MAX_SEATED`]: the list was laid out for eight, and
+/// keeps its size, so nothing about the account changes with the limit.
+pub const SEATS: usize = 8;
 
 /// The most players one round takes. Every one of their spins rides the round's VRF callback, so
-/// this bounds the callback's accounts (four of the table's, then the spins: sixteen, as many as a
-/// one-player blackjack deal) and its compute (a watched spin's publish is most of it). A bet past
-/// it is refused before any money moves, and plays the next round.
-pub const MAX_BETTORS: usize = 12;
+/// this bounds the callback's accounts (four of the table's, then the spins) and its compute (each
+/// spin is priced and has its payout scheduled there). A bet past it is refused before any money
+/// moves, and plays the next round.
+pub const MAX_BETTORS: usize = 6;
+/// The room a bettors' list has. More than [`MAX_BETTORS`]: the list was laid out for twelve, and
+/// keeps its size, so nothing about the account changes with the limit.
+pub const BETTOR_SLOTS: usize = 12;
 
 /// The table shows this many of its last numbers, most recent first.
 pub const HISTORY: usize = 32;
@@ -106,7 +112,7 @@ pub struct Bettors {
     pub round:         u64,
     pub count:         u32,
     pub _pad:          u32,
-    pub spins:         [[u8; 32]; MAX_BETTORS],
+    pub spins:         [[u8; 32]; BETTOR_SLOTS],
     /// The marker of the `Tick` the house has scheduled for the round, cleared as that tick acts.
     /// Last, so a list from before it is grown to it in place (`markers::migrate_list`).
     pub mark:          [u8; 32],
@@ -120,7 +126,7 @@ const _: () = assert!(core::mem::offset_of!(Table, phase) == 48);
 const _: () = assert!(core::mem::offset_of!(Table, closed_at) == 52);
 const _: () = assert!(core::mem::offset_of!(Table, seed) == 56);
 const _: () = assert!(core::mem::offset_of!(Table, history) == 88);
-const _: () = assert!(size_of::<Bettors>() == 40 + 32 * MAX_BETTORS + 32);
+const _: () = assert!(size_of::<Bettors>() == 40 + 32 * BETTOR_SLOTS + 32);
 const _: () = assert!(size_of::<RoundTerms>() == 80);
 
 impl Table {
@@ -226,7 +232,7 @@ impl Bettors {
 
     /// The spins listed for the round, as keys.
     pub fn listed(&self) -> &[[u8; 32]] {
-        &self.spins[..(self.count as usize).min(MAX_BETTORS)]
+        &self.spins[..(self.count as usize).min(BETTOR_SLOTS)]
     }
 
     /// Lists `spin` for the round, once. Refused when the round has all the players one ball is
@@ -276,12 +282,12 @@ pub struct Seated {
     pub count:         u64,
     /// The wallets that joined. Never a session key: whoever signs `JoinTable` is checked against
     /// the wallet's session store, and the wallet is what is listed.
-    pub players:       [[u8; 32]; MAX_SEATED],
+    pub players:       [[u8; 32]; SEATS],
     /// Unix seconds each last joined or refreshed.
-    pub seen:          [i64; MAX_SEATED],
+    pub seen:          [i64; SEATS],
 }
 
-const _: () = assert!(size_of::<Seated>() == 32 + 40 * MAX_SEATED);
+const _: () = assert!(size_of::<Seated>() == 32 + 40 * SEATS);
 
 impl Seated {
     pub const SIZE: usize = size_of::<Self>();
@@ -310,7 +316,7 @@ impl Seated {
     }
 
     fn len(&self) -> usize {
-        (self.count as usize).min(MAX_SEATED)
+        (self.count as usize).min(SEATS)
     }
 
     /// Drops everyone who has not joined again for [`SEATED_IDLE_SECS`], keeping the rest in order.
@@ -323,7 +329,7 @@ impl Seated {
                 kept += 1;
             }
         }
-        for i in kept..MAX_SEATED {
+        for i in kept..SEATS {
             self.players[i] = [0; 32];
             self.seen[i] = 0;
         }

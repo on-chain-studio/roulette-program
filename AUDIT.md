@@ -89,8 +89,8 @@ game's own instructions.
   is not re-asked, and nobody ticks by hand.
 - **A collect that names no Magic context credits no referrer**, and anyone may send a collect. The
   app names it; a client that does not gains nothing by it.
-- **Bettors and seats can be filled for free.** Twelve wallets betting and taking their bets off,
-  or eight keys sitting: rollup transactions cost nothing, and the program cannot tell a player
+- **Bettors and seats can be filled for free.** Six wallets betting and taking their bets off,
+  or six keys sitting: rollup transactions cost nothing, and the program cannot tell a player
   from a sybil.
 - **Spin addresses are public** in the VRF request and the tasks. They read nothing and name no
   wallet.
