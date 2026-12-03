@@ -1042,12 +1042,22 @@ fn a_spin_of_an_earlier_version_is_carried_over_with_everything_on_it() {
     assert_eq!(shorter.data.len(), 904);
     let _ = bet(shorter);
     assert_eq!(resizes(), vec![Spin::ACCOUNT_SIZE as u32]);
+    forget_calls();
+
+    // The oldest, from before referrals: body and terms, then the trailer. It is carried over too.
+    let mut oldest = player.spin_account(SpinStatus::Rolled, 3);
+    older(&mut oldest);
+    oldest.data.drain(Spin::REFERRAL_AT..Spin::ACCOUNT_SIZE - observe::SIZE);
+    assert_eq!(oldest.data.len(), 824);
+    let _ = bet(oldest);
+    assert_eq!(resizes(), vec![Spin::ACCOUNT_SIZE as u32]);
+    forget_calls();
 
     // A spin that cannot be told is refused and left as it is: a size no build wrote, or a
     // version that is neither today's nor the one from before.
     let mut odd = player.spin_account(SpinStatus::Rolled, 3);
     older(&mut odd);
-    odd.data.truncate(Spin::WITH_TERMS);
+    odd.data.truncate(Spin::WITH_TERMS + 1);
     let (result, data) = bet(odd.clone());
     assert_eq!((result, data), (Err(InstructionError::InvalidAccountData), odd.data));
     let mut unknown = player.spin_account(SpinStatus::Rolled, 3);

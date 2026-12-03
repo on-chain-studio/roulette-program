@@ -13,15 +13,18 @@ pub const UNVERSIONED_SPIN: u64 = 1;
 
 /// How much of a spin of `size` bytes that says [`UNVERSIONED_SPIN`] is carried over as it stands.
 /// Spins of that version came in several sizes, so here — and only here — the size tells the
-/// layout. All of them begin alike, `[Spin][terms][referral][quests]`, and differ in what follows:
-/// the first had no quests, two had markers of another shape, the last is today's layout whole.
+/// layout. All of them begin alike, `[Spin][terms]`, and differ in what follows: the first had
+/// no referral section, the next no quests, two had markers of another shape, the last is today's
+/// layout whole.
 /// A size no build ever wrote is none of them.
 pub const fn carried(size: usize) -> Option<usize> {
+    const NO_REFERRAL: usize = Spin::REFERRAL_AT + observe::SIZE;
     const NO_QUESTS: usize = Spin::QUESTS_AT + observe::SIZE;
     const NO_MARKERS: usize = Spin::MARKERS_AT + observe::SIZE;
     const THREE_MARKERS: usize = Spin::MARKERS_AT + 3 * marker::SIZE + observe::SIZE;
     const FOUR_MARKERS: usize = Spin::MARKERS_AT + 4 * marker::SIZE + observe::SIZE;
     match size {
+        NO_REFERRAL => Some(Spin::REFERRAL_AT),
         NO_QUESTS => Some(Spin::QUESTS_AT),
         NO_MARKERS | THREE_MARKERS | FOUR_MARKERS => Some(Spin::MARKERS_AT),
         Spin::ACCOUNT_SIZE => Some(Spin::ACCOUNT_SIZE),
@@ -79,12 +82,13 @@ mod tests {
 
     #[test]
     fn every_size_a_spin_ever_had_carries_its_player_s_sections_and_no_other_size_is_guessed() {
+        assert_eq!(carried(824), Some(Spin::REFERRAL_AT), "before referrals: body and terms");
         assert_eq!(carried(888), Some(Spin::QUESTS_AT), "before quests: body, terms, referral");
         for with_quests in [904, 1000, 1032] {
             assert_eq!(carried(with_quests), Some(Spin::MARKERS_AT), "{with_quests}: and the quests");
         }
         assert_eq!((Spin::ACCOUNT_SIZE, carried(Spin::ACCOUNT_SIZE)), (1008, Some(1008)), "today's layout, whole");
-        for unknown in [0, 824, 887, 905, 1007, 1009, 1033] {
+        for unknown in [0, 823, 825, 887, 905, 1007, 1009, 1033] {
             assert_eq!(carried(unknown), None);
         }
     }
