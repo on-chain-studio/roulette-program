@@ -38,7 +38,7 @@ A table publishes money, not rules: its chip, the least and most one spot may ca
 layout stacks on a spot counts together), and the most one spin may return on its worst pocket.
 The program takes a layout only if that worst case is within the table's cap, which is what bounds
 the house's exposure per player. A table is written over a published one or next to them, never
-past the end. `scripts/tables.json`:
+past the end. The tables when this was written:
 
 | id | table | chip | per spot | pays at most |
 | --- | --- | --- | --- | --- |
