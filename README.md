@@ -198,7 +198,7 @@ Little-endian u64 discriminators, append-only and never reused; `tests/layout.rs
 
 15, 18, 19, 29 and 30 answer nothing.
 
-## Build, test, operate
+## Build & test
 
 Builds are reproducible only with the lockfiles: casino-core is pinned by `Cargo.lock`, not by the
 manifests (see `Cargo.toml` for why).
@@ -206,7 +206,6 @@ manifests (see `Cargo.toml` for why).
 ```sh
 cargo build-sbf --tools-version v1.58 --arch v3 -- --locked && cargo test -- --include-ignored    # layout and wire pins; the built program under Mollusk
 cargo test --manifest-path engine/Cargo.toml          # the rules, the fixed pockets, the parity vectors
-cd cli && cargo test                                  # the sheet publishes; every instruction's number
 ```
 
 `cargo build-sbf` prints `Error: … Stack offset` lines without failing; a build that has one
@@ -232,49 +231,6 @@ included, so real figures are higher). Measured 2026-12-03 on the six-player bui
 | `request_collect` | 15,313 |
 | `credit_referral` | 13,546 |
 | `pay_referral` | 8,488 |
-
-### Deploying
-
-```sh
-cargo build-sbf --tools-version v1.58 --arch v3 -- --locked   # the 3.x solana cli cannot read a v3 file
-```
-
-A deploy is checked with `solana program dump` and a byte compare: equal up to the build's length.
-
-`roulette-ops where` compares the build with what basenet, the TEE and the public rollup report.
-The TEE's reported hash can lag the code it runs after an upgrade: a real bet is the proof.
-
-### roulette-ops
-
-`cli/` is `roulette-ops`, on `casino-ops` like every game's tooling, through the client Solarium
-generates from the program. A workspace of its own: `cargo build-sbf` and `cargo test` here never
-build it.
-
-```sh
-cargo run -- setup                       # initialize, open + float the house ledger, delegate (admin)
-cargo run -- publish | verify | shelf    # the sheet onto the shelf, and back
-cargo run -- play [table] [--wallet k] [--close] [--set-layout] [--referrer code] [--spots n] [--at unix]   # one real spin end to end on devnet
-cargo run -- referral [wallet] | claim-referral <wallet>   # a player's referral section; claim what a referrer is owed
-cargo run -- analytics | spin [player] | status | table [id] | where
-cargo run -- close-spin <player>         # admin: drops a spin, its rent back to the house
-cargo run -- add-caller <key> --treasury house | --seed <pda seed>        # admin
-cargo run -- sync-analytics-permission   # admin: analytics permission back to the program's list
-cargo run -- upgrade-permissions [player]                                 # anyone
-```
-
-Devnet unless `--mainnet`; the TEE unless `--public`; the admin key is `--keypair`
-or `$CASINO_ADMIN_KEYPAIR`. `play` plays as a persistent test player (one wallet for every game,
-sent what a run is short of by the admin on devnet) unless `--wallet` names another keypair;
-`--close` closes its ledger, and `reclaim` sends its SOL back to the admin. `--spots n` bets n
-straight-ups at the minimum (16 fills a spin); `--at` bets at that unix second without looking at
-the wheel, so several wallets can be timed into one round (six processes started together do not
-get ready together).
-
-A spin from before the version told its layout (version 1) is brought to today's by its player's
-next bet, layout or collect, with everything on it: the bet, the result, the referral section and
-the quests (`src/migrations/markers.rs`). What the house had scheduled under an older marker no
-longer lands; the player collects by asking. A spin of a size no build wrote, or of an unknown
-version, is refused until `close-spin` drops it; the player's next bet makes a new one.
 
 ## Keys and hooks
 
