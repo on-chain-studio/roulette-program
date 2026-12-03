@@ -1350,6 +1350,69 @@ fn a_spin_s_permission_is_upgraded_without_waiting_for_a_bet() {
     assert_eq!(s.status, SpinStatus::Rolled as u64, "the spin itself is not touched");
 }
 
+#[test]
+#[ignore = "needs cargo build-sbf"]
+fn the_house_signs_for_a_permission_only_into_the_magic_program_and_its_vault() {
+    // The permission program invokes whatever Magic program it is handed, with the payer's
+    // signature — the house's. So a permission that has something to add is the one moment a
+    // caller could name another program there: it is refused before the permission program runs.
+    let player = Player::new();
+    let house = pda(&[b"house"]);
+    let real_vault = fixed(casino_core::magicblock::EPHEMERAL_VAULT_ID);
+    let read = casino_core::magicblock::MEMBER_READ;
+    let upgrade = |ephemeral_vault: Pubkey, magic_program: Pubkey, held: Account| {
+        let ix = Instruction::new_with_bytes(
+            program(),
+            &23u64.to_le_bytes(),
+            vec![
+                AccountMeta::new_readonly(player.user, false),
+                AccountMeta::new_readonly(player.spin, false),
+                AccountMeta::new(player.spin_permission(), false),
+                AccountMeta::new(house, false),
+                AccountMeta::new(ephemeral_vault, false),
+                AccountMeta::new_readonly(magic_program, false),
+                AccountMeta::new_readonly(acl(), false),
+            ],
+        );
+        let accounts = vec![
+            (player.user, wallet()),
+            (player.spin, player.spin_account(SpinStatus::Rolled, 3)),
+            (player.spin_permission(), held),
+            (house, owned(vec![])),
+            (ephemeral_vault, wallet()),
+            (magic_program, builtin(magic(), "fake_magic")),
+            (acl(), builtin(acl(), "fake_acl")),
+        ];
+        forget_calls();
+        mollusk().process_instruction(&ix, &accounts).raw_result
+    };
+    // Both ways the permission program is reached: one member short, and no permission at all.
+    let short = || permission(&player.spin, &[(0, program()), (read, vault()), (read, player.user)]);
+    for held in [short(), no_permission()] {
+        assert_eq!(upgrade(real_vault, Pubkey::new_unique(), held.clone()), Err(InstructionError::IncorrectProgramId));
+        assert!(calls_to(acl()).is_empty());
+        assert_eq!(upgrade(Pubkey::new_unique(), magic(), held.clone()), Err(InstructionError::InvalidArgument));
+        assert!(calls_to(acl()).is_empty());
+        assert_eq!(upgrade(real_vault, magic(), held), Ok(()));
+        assert_eq!(calls_to(acl()).len(), 1);
+    }
+
+    // The same in a bet's settle, which brings the spin's permission up as it goes.
+    let ix = resolve_bet(&player, 0, layout(), true);
+    let mut accounts = bet_accounts(&ix, player.spin_account(SpinStatus::Collected, 3), short(), books());
+    let other = Pubkey::new_unique();
+    let mut ix = ix;
+    for meta in ix.accounts.iter_mut().filter(|meta| meta.pubkey == magic()) {
+        meta.pubkey = other;
+    }
+    for (key, _) in accounts.iter_mut().filter(|(key, _)| *key == magic()) {
+        *key = other;
+    }
+    forget_calls();
+    assert_eq!(mollusk().process_instruction(&ix, &accounts).raw_result, Err(InstructionError::IncorrectProgramId));
+    assert!(calls_to(acl()).is_empty());
+}
+
 // ── compute, for the README ────────────────────────────────────────────────────────────────
 
 fn request_bet(player: &Player, bets: Vec<PlaceBet>) -> (Instruction, Vec<(Pubkey, Account)>) {
