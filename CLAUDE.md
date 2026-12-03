@@ -17,7 +17,7 @@ Solarium's `#[program]`, on top of `casino-core`. One wheel per table, one ball 
 
 ## Entry points
 - Program: the `#[program]` block in `src/lib.rs`.
-- Build: `cargo build-sbf -- --locked` → `target/deploy/roulette.so`. No devnet feature flag exists.
+- Build: `cargo build-sbf --tools-version v1.58 --arch v3 -- --locked` → `target/deploy/roulette.so` (devnet refuses sBPF v0-v2). Deploy with the Solana 4 cli in `~/.local/share/solana-4.0.0`; the 3.x cli cannot read a v3 file. No devnet feature flag exists.
 - Cli: `cd cli && cargo run -- <command>` (`setup`, `publish`, `verify`, `play [table]`, `status`, `table [id]`, `where`). Devnet unless `--mainnet`; TEE unless `--public`.
 - Tests: `cargo build-sbf && cargo test -- --include-ignored`; `cargo test --manifest-path engine/Cargo.toml`; `cd cli && cargo test`.
 

@@ -1,5 +1,5 @@
 //! Accounts made before markers, brought to the layout that holds them. All of it is here: once no
-//! spin or list from before is left, this file and its two calls go.
+//! spin or list from before is left, this file and its calls go.
 
 use casino_core::chain::*;
 use casino_core::magicblock::resize_ephemeral_account;

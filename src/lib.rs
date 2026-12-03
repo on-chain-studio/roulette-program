@@ -420,7 +420,7 @@ impl Roulette {
         vault_program: &Account<'a>,
         house_ledger: &mut Account<'a>,
         magic_context: &mut Account<'a>,
-        spin: &Account<'a>,
+        spin: &mut Account<'a>,
         table: &Account<'a>,
         session_store: &Account<'a>,
         args: set_layout::SetLayout,

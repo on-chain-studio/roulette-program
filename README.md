@@ -224,10 +224,11 @@ Compute, under Mollusk (its CPI stand-ins charge 150 CU each, so real figures ar
 ### Deploying
 
 ```sh
-cargo build-sbf -- --locked
-solana program deploy target/deploy/roulette.so --program-id roULPZup65qGoWNTNz3zinCeGei2mFg9Mvs3txXtPGn \
+cargo build-sbf --tools-version v1.58 --arch v3 -- --locked   # devnet refuses sBPF v0-v2
+B=~/.local/share/solana-4.0.0/solana-release/bin              # the 3.x cli cannot read a v3 file
+$B/solana program deploy target/deploy/roulette.so --program-id roULPZup65qGoWNTNz3zinCeGei2mFg9Mvs3txXtPGn \
   --upgrade-authority ~/keys/devkDCABaxVfBw2MVzhU4FtnZeG48p7n2HadUeEKAr5.json -u devnet
-solana program dump roULPZup65qGoWNTNz3zinCeGei2mFg9Mvs3txXtPGn /tmp/live.so -u devnet   # then cmp: equal up to the build's length
+$B/solana program dump roULPZup65qGoWNTNz3zinCeGei2mFg9Mvs3txXtPGn /tmp/live.so -u devnet   # then cmp: equal up to the build's length
 ```
 
 `roulette-ops where` compares the build with what basenet, the TEE and the public rollup report.

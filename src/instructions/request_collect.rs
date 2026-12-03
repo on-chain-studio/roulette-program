@@ -2,6 +2,7 @@ use borsh::{BorshDeserialize, BorshSerialize};
 use casino_core::chain::*;
 use casino_core::{pda, CoreError};
 
+use crate::constants::HOUSE_SEEDS;
 use crate::error::GameError;
 use crate::utils::payout;
 use casino_core::request::{self, Request};
@@ -25,6 +26,7 @@ impl RequestCollect {
         request.check::<crate::Roulette>()?;
         pda::validate(&crate::ID, spin_account, &[b"spin", request.user.address().as_ref()])?;
 
+        crate::migrations::markers::grow_spin(spin_account, request.house, request.ephemeral_vault, request.magic_program, HOUSE_SEEDS)?;
         let Some(landed) = payout::landed(spin_account)? else {
             return Err(GameError::NotRolled.into());
         };
