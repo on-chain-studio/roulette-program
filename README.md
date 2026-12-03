@@ -8,7 +8,8 @@ config shelf, referrals, and the admin instructions 2–4, 6, 8–14 and `add_ca
 
 Program id: `roULPZup65qGoWNTNz3zinCeGei2mFg9Mvs3txXtPGn` — **live on devnet**, upgrade authority
 `devkDCABaxVfBw2MVzhU4FtnZeG48p7n2HadUeEKAr5`. Its keypair, and the upgrade authority's, live
-outside the repository (`~/keys`). The admin is the ops key alone (`casino_core::ids::OPS_ONLY`);
+outside the repository (`~/keys`). The admins are the ops keys alone (`casino_core::ids::OPS_ONLY`: devnet's `devk…`, mainnet's
+`casino_admin`);
 the dev key (`constants::DEV_KEY`) reads the analytics and signs nothing.
 
 ## The game
@@ -251,7 +252,10 @@ cargo run -- upgrade-permissions [player]                                 # anyo
 ```
 
 Devnet unless `--mainnet`; the TEE unless `--public`; the admin key is `--keypair`,
-`$CASINO_ADMIN_KEYPAIR` or the Solana CLI's — every admin command needs the ops key.
+`$CASINO_ADMIN_KEYPAIR` or the cluster's own in the keys folder (`$KEYS_DIR`, else `~/keys`): devnet's `devk…`, mainnet's `casino_admin`.
+`play` plays as the test player (`casino_test_player.json` in the keys folder, one wallet for every
+game, sent what a run is short of by the admin on devnet) unless `--wallet` names another keypair;
+`--close` closes its ledger, and `reclaim` sends its SOL back to the admin.
 
 A spin account that is not 904 bytes is refused by every instruction until `close-spin` drops it;
 the player's next bet makes a new one.

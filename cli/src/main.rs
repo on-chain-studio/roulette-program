@@ -7,7 +7,8 @@
 //! roulette-ops initialize      re-run initialize alone (grows an analytics account left short)
 //! roulette-ops publish         write scripts/tables.json onto the shelf
 //! roulette-ops verify          read every table back: must match the sheet exactly
-//! roulette-ops play [table]    one real spin end to end on devnet, in the table's round
+//! roulette-ops play [table]    one real spin end to end, as the test player, in the table's round
+//! roulette-ops clear-ledger [wallet] | reclaim   a wallet's ledger closed; the test player's SOL back
 //! roulette-ops status | shelf | analytics | spin [player] | table [id]
 //! roulette-ops referral [wallet]        a player's referral: who referred them, what they are owed
 //! roulette-ops claim-referral <wallet>   the house pays what the wallet is owed as a referrer
@@ -17,7 +18,7 @@
 //! ```
 //!
 //! Devnet unless `--mainnet`; the TEE unless `--public`; the admin key is `--keypair`,
-//! `$CASINO_ADMIN_KEYPAIR` or the Solana CLI's.
+//! `$CASINO_ADMIN_KEYPAIR` or the cluster's own in the keys folder (`$KEYS_DIR`, else `~/keys`).
 
 mod play;
 
@@ -29,8 +30,8 @@ use casino_core::permission;
 use casino_ops::magicblock::{EPHEMERAL_VAULT, MAGIC_CONTEXT, MAGIC_PROGRAM};
 use casino_ops::ops::Setup;
 use casino_ops::vault::SYSTEM_PROGRAM;
-use casino_ops::{keys, lamports, short, sol, AdminCommand, Chain, Game, Instruction, Net, Ops, Pubkey, Signer};
-use casino_core::referral::{self, Counters, Referral};
+use casino_ops::{built, key, keys, lamports, short, sol, AdminCommand, Chain, Game, Net, Ops, Pubkey, Signer};
+use casino_core::referral::{self, Referral};
 use casino_ops::Player;
 use clap::{Parser, Subcommand};
 use roulette::instructions::close_spin::CloseSpin;
@@ -60,21 +61,7 @@ impl Game for Roulette {
     const LOCAL_BUILD: Option<&'static str> = Some(concat!(env!("CARGO_MANIFEST_DIR"), "/../target/deploy/roulette.so"));
 }
 
-fn pda(seeds: &[&[u8]]) -> Pubkey {
-    Pubkey::find_program_address(seeds, &roulette::ID).0
-}
-pub fn config() -> Pubkey {
-    pda(&[b"config"])
-}
-pub fn house() -> Pubkey {
-    pda(&[b"house"])
-}
-pub fn analytics() -> Pubkey {
-    pda(&[b"analytics"])
-}
-pub fn identity() -> Pubkey {
-    pda(&[b"identity"])
-}
+casino_ops::addresses!(Roulette);
 pub fn spin_of(user: &Pubkey) -> Pubkey {
     pda(&[b"spin", user.as_ref()])
 }
@@ -93,8 +80,11 @@ pub fn seated_of(id: u64) -> Pubkey {
 
 /// The table's wheel as the rollup has it; `None` before its first bet.
 pub async fn wheel(at: &casino_ops::Endpoint, id: u64) -> Result<Option<RoundTable>> {
-    let Some(account) = at.account(&table_of(id)).await? else { return Ok(None) };
-    Ok(casino_ops::decode::<RoundTable>(&account.data).filter(|t| t.discriminator == table_state::DISCRIMINATOR))
+    Ok(wheel_in(at.account(&table_of(id)).await?.as_ref()))
+}
+
+pub fn wheel_in(account: Option<&casino_ops::Account>) -> Option<RoundTable> {
+    account.and_then(|a| casino_ops::decode::<RoundTable>(&a.data)).filter(|t| t.discriminator == table_state::DISCRIMINATOR)
 }
 
 /// One table as the sheet writes it.
@@ -236,7 +226,8 @@ enum Command {
     /// owed referral earnings is refused: those are claimed instead, and it closes once paid. Rollup.
     CloseSpin { player: String },
     /// A player's referral section: who referred them, and what they are owed and have earned as
-    /// a referrer. Read as the player — a spin is private to them on the TEE — the admin by default.
+    /// a referrer. Read as the player — a spin is private to them on the TEE — the test player by
+    /// default.
     Referral { wallet: Option<PathBuf> },
     /// Asks the house to pay what this wallet is owed as a referrer into its ledger; the wallet signs.
     ClaimReferral { wallet: PathBuf },
@@ -252,7 +243,7 @@ enum Command {
         /// Bring the ledger home and withdraw it to the wallet afterwards.
         #[arg(long)]
         close: bool,
-        /// Play as this keypair rather than the admin.
+        /// Play as this keypair rather than the test player.
         #[arg(long)]
         wallet: Option<PathBuf>,
         /// Bet as the browser does: sit, then `SetLayout` with the seated list on its settle.
@@ -265,14 +256,6 @@ enum Command {
     },
     #[command(flatten)]
     Admin(AdminCommand),
-}
-
-fn key(text: &str) -> Result<Pubkey> {
-    text.parse().map_err(|e| anyhow::anyhow!("{text} is not a key: {e:?}"))
-}
-
-fn built(result: solarium_client::result::Result<Instruction>) -> Result<Instruction> {
-    result.map_err(|e| anyhow::anyhow!("{e}"))
 }
 
 /// The shelf's published count and every slot it has room for.
@@ -291,7 +274,7 @@ pub async fn tables_on_chain(chain: &Chain) -> Result<Vec<TableConfig>> {
 #[tokio::main]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
-    let chain = Chain::new(&cli.net)?;
+    let chain = Chain::connect(&cli.net).await?;
     let admin = chain.admin.pubkey();
     match cli.command {
         Command::Setup { float, house_fund, slots } => {
@@ -408,14 +391,19 @@ async fn main() -> Result<()> {
             }
             let mut data = live.account.as_ref().map(|account| account.data.clone()).unwrap_or_default();
             match referral::counters(&mut data, Analytics::WITH_INTAKE) {
-                Some(c) => print_counters(c),
+                Some(c) => casino_ops::referral::print_counters(c),
                 None => println!("  referrals   not counted yet — `undelegate-pda analytics`, `initialize`, `delegate-pda analytics`"),
             }
             Ok(())
         }
         Command::Spin { player } => {
-            let user = player.map(|p| key(&p)).transpose()?.unwrap_or(admin);
-            let rollup = chain.rollup().await?;
+            let (user, rollup) = match player {
+                Some(player) => (key(&player)?, chain.rollup().await?),
+                None => {
+                    let wallet = keys::player(None)?;
+                    (wallet.pubkey(), chain.rollup_as(&wallet).await?)
+                }
+            };
             let Some(account) = rollup.account(&spin_of(&user)).await? else {
                 println!("no spin for {user} (or not one this key may read)");
                 return Ok(());
@@ -480,7 +468,7 @@ async fn main() -> Result<()> {
             Ok(())
         }
         Command::Referral { wallet } => {
-            let wallet = match wallet { Some(path) => keys::read(&path)?, None => chain.admin.insecure_clone() };
+            let wallet = keys::player(wallet.as_deref())?;
             let user = wallet.pubkey();
             let player = Player::new(&chain, &wallet, roulette::ID);
             let rollup = player.rollup().await?;
@@ -489,7 +477,7 @@ async fn main() -> Result<()> {
                 return Ok(());
             };
             match (account.data.len() == Spin::ACCOUNT_SIZE).then(|| Referral::read(&account.data, Spin::REFERRAL_AT)).flatten() {
-                Some(r) => print_referral(&user, &spin_of(&user), &r),
+                Some(r) => casino_ops::referral::print_referral(&user, &spin_of(&user), &r),
                 None => println!("the spin of {user} is from before referrals: its next bet adds the section"),
             }
             Ok(())
@@ -515,10 +503,7 @@ async fn main() -> Result<()> {
             Ok(())
         }
         Command::Play { table, close, wallet, set_layout, referrer } => {
-            let wallet = match wallet {
-                Some(path) => keys::read(&path)?,
-                None => chain.admin.insecure_clone(),
-            };
+            let wallet = keys::player(wallet.as_deref())?;
             play::play(&chain, &wallet, table, close, set_layout, referrer).await
         }
         Command::Admin(command) => command.run::<Roulette>(&chain).await,
@@ -527,20 +512,6 @@ async fn main() -> Result<()> {
 
 /// `StillOwed`: the spin's player has referral earnings to be paid before it may close.
 const STILL_OWED: &str = "Custom(20)";
-
-fn print_counters(c: &Counters) {
-    println!("  referred    {} players  ·  unreferred {}", c.players_referred, c.players_unreferred);
-    println!("  referrers   owed {} lamports  ·  earned {} lamports", c.owed, c.earned);
-}
-
-fn print_referral(user: &Pubkey, code: &Pubkey, r: &Referral) {
-    match r.referrer() {
-        Some(by) => println!("{user}  linked to the spin {by} since {}", r.since),
-        None => println!("{user}  not referred"),
-    }
-    println!("  referral code: {code}");
-    println!("  as a referrer: owed {} lamports, earned {} lamports", r.owed, r.earned);
-}
 
 #[cfg(test)]
 mod tests {

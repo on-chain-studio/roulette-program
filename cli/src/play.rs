@@ -8,7 +8,8 @@ use casino_core::permission;
 use casino_core::referral::Referrer;
 use casino_ops::magicblock::{EPHEMERAL_VAULT, MAGIC_CONTEXT, MAGIC_PROGRAM};
 use casino_ops::vault;
-use casino_ops::{sol, Chain, Endpoint, Instruction, Keypair, Player, Pubkey, Signer, Treasury};
+use casino_ops::feed::{PATIENCE, SAFETY};
+use casino_ops::{built, sol, Account, Chain, Endpoint, Keypair, Player, Pubkey, Signer, Treasury};
 use roulette::instructions::request_bet::RequestBet;
 use roulette::utils::layout::PlaceBet;
 use roulette::utils::payout::payout;
@@ -21,7 +22,7 @@ use roulette::state::spin::{self, Spin, SpinStatus};
 use roulette::state::table::{Phase, Table};
 use roulette_engine::{DOZEN, RED_BET, STRAIGHT};
 
-use crate::{analytics, bettors_of, config, generated, house, spin_of, table_of, wheel, Roulette};
+use crate::{analytics, bettors_of, config, generated, house, spin_of, table_of, wheel, wheel_in, Roulette};
 
 const BOUGHT: u64 = SpinStatus::Bought as u64;
 const ROLLED: u64 = SpinStatus::Rolled as u64;
@@ -33,15 +34,15 @@ fn now() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
 }
 
-fn built(result: solarium_client::result::Result<Instruction>) -> Result<Instruction> {
-    result.map_err(|e| anyhow::anyhow!("{e}"))
-}
-
 /// The layout `play` bets at a table: red, the second dozen and a straight-up on 17, each at the
 /// table's minimum.
 pub fn layout(table: &TableConfig) -> Vec<PlaceBet> {
     let at = |kind, a| PlaceBet { kind, a, b: 0, amount: table.min_bet };
     vec![at(RED_BET, 0), at(DOZEN, 2), at(STRAIGHT, 17)]
+}
+
+fn read(account: Option<&Account>) -> Option<Spin> {
+    account.and_then(|a| casino_ops::decode::<Spin>(&a.data)).filter(|s| s.discriminator == spin::DISCRIMINATOR)
 }
 
 struct Round<'p, 'c> {
@@ -63,12 +64,11 @@ impl Round<'_, '_> {
     }
 
     async fn spin(&self) -> Result<Option<Spin>> {
-        let account = self.at.account(&spin_of(&self.user())).await?;
-        Ok(account.and_then(|a| casino_ops::decode::<Spin>(&a.data)).filter(|s| s.discriminator == spin::DISCRIMINATOR))
+        Ok(read(self.at.account(&spin_of(&self.user())).await?.as_ref()))
     }
 
     async fn wait(&self, status: u64, label: &str) -> Result<Spin> {
-        self.player.until(label, async || Ok(self.spin().await?.filter(|s| s.status == status))).await
+        self.at.until(&spin_of(&self.user()), label, |account| read(account).filter(|s| s.status == status)).await
     }
 
     /// Bets the layout into the table's round: the round open, or a new one this bet opens.
@@ -120,17 +120,28 @@ impl Round<'_, '_> {
     /// Bets, or waits out the ball in the air and bets on the next round: a table refuses bets
     /// from its betting deadline until the ball lands.
     async fn join(&self, table: u64, bets: Vec<PlaceBet>) -> Result<()> {
-        for _ in 0..40 {
-            match self.wheel(table).await? {
+        let mut feed = self.at.follow(&[table_of(table)]).await?;
+        let started = std::time::Instant::now();
+        let mut waiting_out = None;
+        loop {
+            // The wheel as its changes arrive: the ball landing is what reopens the betting.
+            let seen = match feed.next(SAFETY).await {
+                Some((_, account)) => wheel_in(account.as_ref()),
+                None => self.wheel(table).await?,
+            };
+            match seen {
                 Some(t) if t.phase() == Phase::Spinning || (t.phase() == Phase::Betting && now() >= t.deadline) => {
-                    println!("  … round {} is closed, the ball in the air: waiting for the next", t.round);
-                    casino_ops::sleep(1_000).await;
+                    if waiting_out.replace(t.round) != Some(t.round) {
+                        println!("  … round {} is closed, the ball in the air: waiting for the next", t.round);
+                    }
+                    if started.elapsed() > PATIENCE {
+                        bail!("table {table} never took bets")
+                    }
                 }
                 _ if self.by_layout => return self.set_layout(table, bets, 1).await,
                 _ => return self.bet(table, bets).await,
             }
         }
-        bail!("table {table} never took bets")
     }
 
     async fn wheel(&self, table: u64) -> Result<Option<Table>> {
@@ -139,13 +150,7 @@ impl Round<'_, '_> {
 
     /// Waits for the table's ball to land on the spin: the round's own task closes it and asks.
     async fn ball(&self, _table: u64, label: &str) -> Result<Spin> {
-        for _ in 0..120 {
-            if let Some(spin) = self.spin().await?.filter(|s| s.status == ROLLED) {
-                return Ok(spin);
-            }
-            casino_ops::sleep(750).await;
-        }
-        bail!("{label} never landed")
+        self.wait(ROLLED, label).await
     }
 
     async fn collect(&self) -> Result<()> {
@@ -196,7 +201,6 @@ pub async fn play(chain: &Chain, wallet: &Keypair, table: u64, close: bool, by_l
     let bets = layout(&terms);
     let stake: u64 = bets.iter().map(|b| b.amount).sum();
     let player = Player::new(chain, wallet, roulette::ID);
-    let before_wallet = chain.balance(&player.key()).await?;
     println!("table {table} (chip {} SOL)  player {}\n", sol(terms.step), player.key());
 
     println!("1. player ledger");
@@ -237,7 +241,7 @@ pub async fn play(chain: &Chain, wallet: &Keypair, table: u64, close: bool, by_l
     if round.paid().await? {
         println!("  ✅ the house paid it by itself");
     } else {
-        println!("  ⚠  the house had not paid it after a minute: collected it here");
+        println!("  ⚠  the house had not paid it in time: collected it here");
     }
     let after = player.ledger_at(&round.at).await?.map(|l| l.sol).unwrap_or(0);
     let delta = after as i128 - before as i128;
@@ -247,15 +251,5 @@ pub async fn play(chain: &Chain, wallet: &Keypair, table: u64, close: bool, by_l
         println!("  ⚠  the ledger moved {delta} lamports; the spin should have moved {}", owed as i128 - stake as i128);
     }
 
-    if close {
-        println!("5. reclaim");
-        let withdrawn = player.withdraw_all().await?;
-        println!("  ✅ withdrew {} SOL back to the wallet", sol(withdrawn));
-    }
-    let after_wallet = chain.balance(&player.key()).await?;
-    println!(
-        "\nthis run cost {} SOL from the wallet (deposits included; the ledger persists)",
-        sol(before_wallet.saturating_sub(after_wallet))
-    );
-    Ok(())
+    player.finish(close).await
 }
