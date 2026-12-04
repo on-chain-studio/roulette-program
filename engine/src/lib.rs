@@ -235,6 +235,15 @@ pub const BET_BYTES: usize = 11;
 ///      case, each a little-endian u64. The seed is overwritten; the layout is left as it was.
 pub const BUF_LEN: usize = 32 + 1 + 1 + MAX_BETS * BET_BYTES;
 
+/// Every kind of bet, in the order `rules_buffer` writes their bytes: a client names a bet by the
+/// byte it reads here, never by a number of its own.
+pub const KINDS: [u8; 14] =
+    [STRAIGHT, SPLIT, STREET, CORNER, SIX_LINE, TRIO, COLUMN, DOZEN, RED_BET, BLACK_BET, ODD, EVEN, LOW, HIGH];
+
+/// What `rules_buffer` writes: the pocket count, 00's pocket, the most bets a spin may carry, the
+/// wheel's order, the red numbers as a little-endian cover, then `KINDS`.
+pub const RULES_BYTES: usize = 3 + POCKETS as usize + 8 + KINDS.len();
+
 /// In the buffer's pocket byte: no pocket given, land one from the seed.
 pub const NO_POCKET: u8 = u8::MAX;
 
@@ -279,6 +288,31 @@ mod wasm_abi {
         let mut seed = [0u8; 32];
         seed.copy_from_slice(&buf[..32]);
         spin(&seed) as i32
+    }
+
+    /// The table as a client draws it, written from the start of the buffer as `RULES_BYTES`
+    /// says: how many bytes that is.
+    #[no_mangle]
+    pub extern "C" fn rules_buffer() -> i32 {
+        let buf = unsafe { &mut *core::ptr::addr_of_mut!(BUF) };
+        buf[0] = POCKETS;
+        buf[1] = DOUBLE_ZERO;
+        buf[2] = MAX_BETS as u8;
+        buf[3..3 + WHEEL.len()].copy_from_slice(&WHEEL);
+        let kinds = RULES_BYTES - KINDS.len();
+        buf[3 + WHEEL.len()..kinds].copy_from_slice(&RED_COVER.to_le_bytes());
+        buf[kinds..RULES_BYTES].copy_from_slice(&KINDS);
+        RULES_BYTES as i32
+    }
+
+    /// The pockets the spot in the buffer's first three bytes (`kind`, `a`, `b`) covers, written
+    /// back from its start as a little-endian cover: 0, or -1 for a spot that is not on the table.
+    #[no_mangle]
+    pub extern "C" fn cover_buffer() -> i32 {
+        let buf = unsafe { &mut *core::ptr::addr_of_mut!(BUF) };
+        let Some(c) = cover(buf[0], buf[1], buf[2]) else { return -1 };
+        buf[..8].copy_from_slice(&c.to_le_bytes());
+        0
     }
 
     /// Prices the layout in the buffer at its pocket, landing one from the seed if none is
